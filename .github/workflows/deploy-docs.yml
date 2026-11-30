@@ -74,6 +74,12 @@ jobs:
       - name: Build docs for the main branch
         run: ${{ steps.setup.outputs.prefix }} ./docs.roc --output=site/main
 
+      # /latest/ serves the newest release's docs, the way docs.rs and Elm's
+      # package site do, so a link to it never goes stale. The pages only use
+      # relative URLs, so a plain copy works, deep links included.
+      - name: Serve the newest docs at /latest/
+        run: cp -r "site/$(cat /tmp/latest-docs)" site/latest
+
       # The guide's topics are Roc modules, rendered into its page.
       - name: Build the guide
         run: ${{ steps.setup.outputs.prefix }} bash -c 'cd guide && roc ./build.roc'
