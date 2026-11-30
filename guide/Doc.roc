@@ -85,7 +85,7 @@ Doc := [].{
 	## The newest numbered Roc release the latest Joy release passed on. The
 	## Test latest Joy release workflow moves it forward.
 	roc_release : Str
-	roc_release = "0.1.0-rc1"
+	roc_release = "0.1.0"
 
 	## A whole app with the page it is on, for an app whose page matters:
 	## its flags, its stylesheet or its own JavaScript. `file` and `roc` are
