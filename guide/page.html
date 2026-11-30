@@ -71,6 +71,18 @@
       menu.setAttribute('aria-expanded', String(open));
     });
 
+    // The repository's stars on the GitHub buttons. If GitHub doesn't
+    // answer, the buttons just say GitHub.
+    fetch('https://api.github.com/repos/niclas-ahden/joy')
+      .then((response) => (response.ok ? response.json() : Promise.reject()))
+      .then(({ stargazers_count: stars }) => {
+        for (const count of document.querySelectorAll('.github-stars')) {
+          count.textContent = '★ ' + stars.toLocaleString('en');
+          count.hidden = false;
+        }
+      })
+      .catch(() => {});
+
     // The left and right arrows page through the topics, except in the
     // search box, where they move the caret, and in an editor.
     addEventListener('keydown', (event) => {

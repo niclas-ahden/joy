@@ -16,12 +16,30 @@ bar =
 		[class("bar")],
 		[
 			brand_name,
-			button([type("button"), aria("expanded", "false"), aria("controls", "index")], [text("Topics")]),
+			div(
+				[class("bar-end")],
+				[
+					github,
+					button([type("button"), aria("expanded", "false"), aria("controls", "index")], [text("Topics")]),
+				],
+			),
 		],
 	)
 
 brand_name : Html([])
 brand_name = p([class("brand-name")], [text("Joy guide")])
+
+## A link to Joy's repository. The page's script fills in its stars, and
+## without them it's just "GitHub".
+github : Html([])
+github =
+	a(
+		[class("github"), href("https://github.com/niclas-ahden/joy")],
+		[
+			span([], [span([class("github-mark"), aria("hidden", "true")], []), text("GitHub")]),
+			span([class("github-stars"), hidden(Bool.True)], []),
+		],
+	)
 
 ## The list of topics, by part.
 index : Html([])
@@ -36,7 +54,7 @@ index = {
 	nav(
 		[class("index"), id("index"), aria("label", "Topics")],
 		[
-			div([class("brand")], [brand_name, p([class("brand-sub")], [text("Building web apps in Roc")])]),
+			div([class("brand")], [brand_name, p([class("brand-sub")], [text("Building web apps in Roc")]), github]),
 			p(
 				[class("docs-links")],
 				[
