@@ -1,28 +1,23 @@
 # Joy
 
-A framework for building full-stack web apps in Roc!
+[![Joy](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fniclas-ahden.github.io%2Fjoy%2Fbadges.json&query=%24.joy&label=Joy&color=7c38f5)](https://github.com/niclas-ahden/joy/releases/latest) [![Roc](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fniclas-ahden.github.io%2Fjoy%2Fbadges.json&query=%24.roc&label=Roc&color=7c38f5)](https://www.roc-lang.org/install)
 
-Joy is a jolt of happiness for those who want a fast, productive, fun, and statically-typed environment for full-stack development.
+Joy is a full-stack web framework in Roc! It's a jolt of happiness for those wanting a fast and productive way to write high-quality web applications. You write The Elm Architecture on the front-end and any Roc back-end you'd like. You're able to share code like views and API definitions, and have type-safety from the database to the browser. Try it out in your browser: [Joy guide](https://niclas-ahden.github.io/joy/) :)
 
-Try it out in your browser: [Joy guide](https://niclas-ahden.github.io/joy/) :)
 
-## Goals
+[Guide & Quick start](https://niclas-ahden.github.io/joy/) • [Docs](https://niclas-ahden.github.io/joy/latest/) • [Playground](https://niclas-ahden.github.io/joy/editor/index.html) • [Roc Zulip](https://roc.zulipchat.com/)
 
-Joy should provide:
-* A convenient way of writing full-stack apps all in Roc (sometimes called "isomorphic" apps).
-* A convenient way of communicating between the front- and back-end (think [Server Functions](https://book.leptos.dev/server/25_server_functions.html) or a protocol for message-passing over Server-Sent Events, websockets, and/or plain old requests).
-* Great developer experience (feedback, iteration time, tooling, etc.)
-* Great performance for the vast majority of apps, but not at any cost.
+Want me to walk you through it? [Introduction to Joy on YouTube](https://www.youtube.com/watch?v=FN2VwXFcM1s&t=1666s)
 
 ## Status
 
-Joy is fun to play with, but it's in early development, not production-ready. Here be dragons!
+Joy was started as a labour of love to *get to* use Roc for client work. Now it's a great framework that you can be really productive in. It's currently being used in production in a number of businesses, and we have a strong testing focus to ensure that we don't unintentionally break things.
 
-Try it out through the [Joy guide](https://niclas-ahden.github.io/joy/), it has interactive demos to get you going!
+The most desired features of Joy are already in place, and you can use them to build fully-featured web apps today. Joy's full-stack features are also in, but there are no guides or examples for those yet. The next release is focused on full-stack apps and will feature a guide and examples to get you going!
 
-You can already build full-stack apps in Joy, but we don't have guides and examples for you yet. That'll come in Joy 0.36.0. If you're at the edge of your seat for full-stack apps, ping me on [the Roc Zulip](https://roc.zulipchat.com/) and I'll help you out :)
+If you're new to Joy and need some help, then ping [Niclas Åhdén](https://roc.zulipchat.com/#user/524503) on [the Roc Zulip](https://roc.zulipchat.com/) and I'll help you out :)
 
-Have fun and expect breaking changes!
+Have fun and expect changes as we continue to improve Joy!
 
 ## Example
 
@@ -66,14 +61,14 @@ view = |model|
 subscriptions = |_model| []
 ```
 
-[Run it in your browser](https://niclas-ahden.github.io/joy/#example-counter) | [See more examples](https://github.com/niclas-ahden/joy/tree/main/examples) | [TodoMVC](https://github.com/niclas-ahden/joy/tree/main/examples/spa-todomvc)
+[Run it in your browser](https://niclas-ahden.github.io/joy/#example-counter)
 
 ## Getting started
 
 [The Joy guide](https://niclas-ahden.github.io/joy/) gets you going step by step, and everything in it runs right in your browser.
 
-* New to Joy? [Start from the beginning](https://niclas-ahden.github.io/joy/#welcome).
-* Already know Joy? [Go straight to installation](https://niclas-ahden.github.io/joy/#install).
+* New to Joy? [Start from the beginning](https://niclas-ahden.github.io/joy/#welcome)
+* Already know Joy? [Go straight to installation](https://niclas-ahden.github.io/joy/#install)
 
 ## Performance
 
@@ -90,10 +85,11 @@ Bundle is the brotli-compressed transfer of everything the page loads, so for Jo
 
 Every framework in the table was measured in one session on a machine running NixOS, x86, AMD 9950X. Hopefully we can get Joy into the official benchmark soon!
 
-## Known issues
+### And of course it runs DOOM
 
-- On a server-rendered page, hydration may remove or adopt a node that an extension or another script adds before `mount` is called.
-- An extension that replaces the app's text with its own nodes, the way a page translator does, hides later changes to that text.
+What better test of real-world performance than porting DOOM to Roc & Joy and running it in the browser? :P
+
+[![DOOM running in Joy, watch it on YouTube](.github/readme/doom.jpg)](https://www.youtube.com/watch?v=FN2VwXFcM1s&t=2055s)
 
 ## Contributing
 

@@ -80,6 +80,15 @@ jobs:
       - name: Serve the newest docs at /latest/
         run: cp -r "site/$(cat /tmp/latest-docs)" site/latest
 
+      # The README's badges read this through shields.io: the newest release,
+      # and the newest Roc release it passed on (see test-nightly-roc.yml).
+      - name: Write the README's badges
+        run: |
+          roc=$(sed -n 's/^[[:space:]]*roc_release = "\(.*\)"$/\1/p' guide/Doc.roc)
+          [ -n "$roc" ] || { echo "error: no roc_release in guide/Doc.roc" >&2; exit 1; }
+          printf '{"joy":"%s","roc":"%s"}\n' "$(cat /tmp/latest-docs)" "$roc" > site/badges.json
+          cat site/badges.json
+
       # The guide's topics are Roc modules, rendered into its page.
       - name: Build the guide
         run: ${{ steps.setup.outputs.prefix }} bash -c 'cd guide && roc ./build.roc'
