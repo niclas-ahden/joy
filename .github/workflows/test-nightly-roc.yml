@@ -108,6 +108,22 @@ jobs:
       roc: '["${{ needs.resolve.outputs.release }}"]'
       label: Joy ${{ needs.resolve.outputs.joy }} on Roc ${{ needs.resolve.outputs.release_version }}
       opts: '["speed"]'
+      os: '["ubuntu-24.04", "macos-15"]'
+      ref: ${{ needs.resolve.outputs.joy }}
+      bundle-url: ${{ needs.resolve.outputs.bundle }}
+      e2e: all
+
+  # Windows on its own, so a red Windows leg doesn't hold back the guide's
+  # recommendation.
+  test-release-windows:
+    needs: resolve
+    if: needs.resolve.outputs.release != ''
+    uses: ./.github/workflows/suite.yml
+    with:
+      roc: '["${{ needs.resolve.outputs.release }}"]'
+      label: Joy ${{ needs.resolve.outputs.joy }} on Roc ${{ needs.resolve.outputs.release_version }}
+      opts: '["speed"]'
+      os: '["windows-2025"]'
       ref: ${{ needs.resolve.outputs.joy }}
       bundle-url: ${{ needs.resolve.outputs.bundle }}
       e2e: all
@@ -124,8 +140,8 @@ jobs:
       bundle-url: ${{ needs.resolve.outputs.bundle }}
       e2e: all
 
-  # Green at speed on every system and in every browser: the guide recommends
-  # this release. dev and size are deliberately not in `needs`.
+  # Green at speed on Linux and macOS in every browser: the guide recommends
+  # this release. Windows, dev and size are deliberately not in `needs`.
   recommend-release:
     name: Recommend Roc ${{ needs.resolve.outputs.release_version }} in the guide
     needs: [resolve, test-release]
