@@ -4,12 +4,13 @@
 
 Joy is a full-stack web framework in Roc! It's a jolt of happiness for those wanting a fast and productive way to write high-quality web applications.
 
-You use The Elm Architecture on the front-end and any Roc back-end you'd like. You're able to share code like views and API definitions, and have type-safety from the database to the browser. Try it out in your browser: [Joy guide](https://niclas-ahden.github.io/joy/) :)
+You use The Elm Architecture on the front-end and any Roc back-end you'd like. You're able to share code like views and API definitions, and have type-safety from the database to the browser.
 
+[Joy Guide & Quick start](https://niclas-ahden.github.io/joy/) • [Docs](https://niclas-ahden.github.io/joy/latest/) • [Playground](https://niclas-ahden.github.io/joy/editor/index.html) • [Roc Zulip](https://roc.zulipchat.com/)
 
-[Guide & Quick start](https://niclas-ahden.github.io/joy/) • [Docs](https://niclas-ahden.github.io/joy/latest/) • [Playground](https://niclas-ahden.github.io/joy/editor/index.html) • [Roc Zulip](https://roc.zulipchat.com/)
+Want me to walk you through it? Here's an introduction to Joy on YouTube :)
 
-Want me to walk you through it? [Introduction to Joy on YouTube](https://www.youtube.com/watch?v=FN2VwXFcM1s&t=1666s)
+[![An introduction to Joy, watch it on YouTube](.github/readme/intro.jpg)](https://www.youtube.com/watch?v=FN2VwXFcM1s&t=1666s)
 
 ## Status
 
