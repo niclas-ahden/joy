@@ -2,7 +2,9 @@
 
 [![Joy](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fniclas-ahden.github.io%2Fjoy%2Fbadges.json&query=%24.joy&label=Joy&color=7c38f5)](https://github.com/niclas-ahden/joy/releases/latest) [![Roc](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fniclas-ahden.github.io%2Fjoy%2Fbadges.json&query=%24.roc&label=Roc&color=7c38f5)](https://www.roc-lang.org/install)
 
-Joy is a full-stack web framework in Roc! It's a jolt of happiness for those wanting a fast and productive way to write high-quality web applications. You write The Elm Architecture on the front-end and any Roc back-end you'd like. You're able to share code like views and API definitions, and have type-safety from the database to the browser. Try it out in your browser: [Joy guide](https://niclas-ahden.github.io/joy/) :)
+Joy is a full-stack web framework in Roc! It's a jolt of happiness for those wanting a fast and productive way to write high-quality web applications.
+
+You use The Elm Architecture on the front-end and any Roc back-end you'd like. You're able to share code like views and API definitions, and have type-safety from the database to the browser. Try it out in your browser: [Joy guide](https://niclas-ahden.github.io/joy/) :)
 
 
 [Guide & Quick start](https://niclas-ahden.github.io/joy/) • [Docs](https://niclas-ahden.github.io/joy/latest/) • [Playground](https://niclas-ahden.github.io/joy/editor/index.html) • [Roc Zulip](https://roc.zulipchat.com/)
