@@ -224,7 +224,7 @@ jobs:
 
       - name: Generate docs
         run: |
-          ${{ steps.setup.outputs.prefix }} ./docs.roc --output=generated-docs
+          ${{ steps.setup.outputs.prefix }} ./docs.roc --output=generated-docs --version="$GITHUB_REF_NAME"
           tar -czf docs.tar.gz -C generated-docs .
 
       - name: Draft the release with assets and notes
