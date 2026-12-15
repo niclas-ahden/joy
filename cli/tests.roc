@@ -198,6 +198,7 @@ tests = [
 	("build builds the server, and --no-server skips it", build_server!),
 	("build builds a project that is a server alone", build_server_alone!),
 	("build passes flags after -- to roc", build_roc_flags!),
+	("build configures wasm stack size with --stack-size", build_stack_size!),
 	("build reports bad options, and help shows them all", build_bad_options!),
 	("--version names the release, unreleased in a checkout", version!),
 	("dev serves the pages of a project without a server", dev_serves_pages!),
@@ -1048,6 +1049,19 @@ build_roc_flags! = |ctx| {
 	contains(bad, "app failed:")
 }
 
+build_stack_size! : Ctx => Try({}, [Failed(Str)])
+build_stack_size! = |ctx| {
+	bundle!(ctx, "client/app.roc", "app")?
+	_ = joy_ok!(ctx, ["build", "--stack-size", "4194304"], 0)?
+	check(exists!(ctx, "dist/assets.json"), "--stack-size build did not write assets.json")?
+	zero = joy_ok!(ctx, ["build", "--stack-size", "0"], 1)?
+	contains(zero, "--stack-size takes a positive number of bytes, not 0.")?
+	bad = joy_ok!(ctx, ["build", "--stack-size", "huge"], 1)?
+	contains(bad, "--stack-size takes a positive number of bytes, not huge.")?
+	dev_help = joy_ok!(ctx, ["dev", "--help"], 0)?
+	contains(dev_help, "--stack-size BYTES")
+}
+
 build_bad_options! : Ctx => Try({}, [Failed(Str)])
 build_bad_options! = |ctx| {
 	bundle!(ctx, "client/app.roc", "app")?
@@ -1063,6 +1077,7 @@ build_bad_options! = |ctx| {
 		help = joy_ok!(ctx, asked, 0)?
 		contains(help, "joy build")?
 		contains(help, "--out-dir STR")?
+		contains(help, "--stack-size STR")?
 		contains(help, "--public-dir STR")?
 	}
 	listed = joy_ok!(ctx, ["help"], 0)?

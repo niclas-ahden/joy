@@ -28,7 +28,7 @@ import Stylesheet
 ##
 ## The other functions here are shared with `./joy dev`.
 Build :: [].{
-	Options : { out_dir : Str, opt : Str, debug : Bool, jobs : Try(Str, [NoValue]), no_server : Bool, server_opt : Str, server_target : Try(Str, [NoValue]), specialize : Try(Str, [NoValue]), server_specialize : Try(Str, [NoValue]), public_dir : Str, client_url : Try(Str, [NoValue]), before : List(Str) }
+	Options : { out_dir : Str, opt : Str, debug : Bool, jobs : Try(Str, [NoValue]), stack_size : Try(Str, [NoValue]), no_server : Bool, server_opt : Str, server_target : Try(Str, [NoValue]), specialize : Try(Str, [NoValue]), server_specialize : Try(Str, [NoValue]), public_dir : Str, client_url : Try(Str, [NoValue]), before : List(Str) }
 
 	## `./joy build` as a weaver subcommand, which also writes its --help.
 	command : (Build.Options -> command) -> SubCmd.SubcommandParserConfig(command)
@@ -39,6 +39,7 @@ Build :: [].{
 				opt: Opt.str({ short: "", long: "opt", help: "The bundles' roc --opt: size, speed or dev.", default: Value("size") }),
 				debug: Opt.flag({ short: "", long: "debug", help: "The whole runtime, and roc's --debug." }),
 				jobs: Opt.maybe_str({ short: "", long: "jobs", help: "Limit how many builds run at once. Without it they all start at once." }),
+				stack_size: Opt.maybe_str({ short: "", long: "stack-size", help: "The bundles' wasm stack size in bytes (roc --wasm-stack-size). Default: 1048576 (1 MiB). ($JOY_STACK_SIZE)" }),
 				no_server: Opt.flag({ short: "", long: "no-server", help: "Build the bundles alone." }),
 				server_opt: Opt.str({ short: "", long: "server-opt", help: "The server's roc --opt.", default: Value("speed") }),
 				server_target: Opt.maybe_str({ short: "", long: "server-target", help: "Cross-compile the server, roc's --target." }),
@@ -63,6 +64,7 @@ Build :: [].{
 		server_opt = options.server_opt
 		debug = options.debug
 		jobs = parse_jobs!(Args.given(options.jobs))?
+		stack_size = parse_stack_size!(Args.given(options.stack_size))?
 		started = Monotonic.now!()
 
 		{ bundles, .. } = Project.find!()?
@@ -118,7 +120,7 @@ Build :: [].{
 		bundle_jobs = bundles.map_try!(
 			|bundle| {
 				Path.utf8("${out}/client/${bundle.id}").create_all!()?
-				args = bundle_args(opt, debug, specialize_flag(options.specialize).concat(if (Generated.used_by!(bundle.file)) replace else []).concat(roc))
+				args = bundle_args(opt, debug, stack_size, specialize_flag(options.specialize).concat(if (Generated.used_by!(bundle.file)) replace else []).concat(roc))
 				Ok({
 					name: bundle.id,
 					file: bundle.file,
@@ -184,10 +186,36 @@ Build :: [].{
 			Err(NoValue) => []
 		}
 
-	## The roc flags of a bundle's build, with Joy's 1 MiB wasm stack.
-	bundle_args : Str, Bool, List(Str) -> List(Str)
-	bundle_args = |opt, debug, roc|
-		["build", "--target=wasm32", "--opt=${opt}", "--wasm-stack-size=1048576"]
+	## Default wasm stack size in bytes (1 MiB).
+	default_stack_size : U64
+	default_stack_size = 1048576
+
+	## Parse `--stack-size` or `$JOY_STACK_SIZE`, defaulting to 1 MiB.
+	parse_stack_size! : [None, Some(Str)] => Try(U64, _)
+	parse_stack_size! = |given| {
+		raw =
+			match given {
+				Some(text) => Some(text)
+				None =>
+					match Env.var_str!(OsStr.from_str("JOY_STACK_SIZE")) {
+						Ok(text) if !text.is_empty() => Some(text)
+						_ => None
+					}
+			}
+		match raw {
+			None => Ok(default_stack_size)
+			Some(text) =>
+				match U64.from_str(text) {
+					Ok(bytes) if bytes > 0 => Ok(bytes)
+					_ => fail!("--stack-size takes a positive number of bytes, not ${text}.")
+				}
+		}
+	}
+
+	## The roc flags of a bundle's build, with the configured wasm stack size.
+	bundle_args : Str, Bool, U64, List(Str) -> List(Str)
+	bundle_args = |opt, debug, stack_size, roc|
+		["build", "--target=wasm32", "--opt=${opt}", "--wasm-stack-size=${stack_size.to_str()}"]
 			.concat(if (debug) ["--debug"] else [])
 			.concat(roc)
 
