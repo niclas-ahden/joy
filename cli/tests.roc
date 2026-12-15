@@ -959,11 +959,21 @@ build_out_dir_guards! = |ctx| {
 	contains(refused, "mine/ holds files ./joy did not write")?
 	kept = read!(ctx, "mine/notes.txt")?
 	check(kept == "keep me", "a refused build touched the directory")?
-	# A directory ./joy wrote is emptied, so nothing stale survives.
+	# An absolute --out-dir inside the project is accepted and normalized,
+	# while the project root itself and paths escaping it are rejected.
+	for dir in [ctx.dir, "${ctx.dir}/../elsewhere"] {
+		out = joy_ok!(ctx, ["build", "--out-dir", dir], 1)?
+		contains(out, "--out-dir must name a directory inside the project")?
+	}
+	_ = joy_ok!(ctx, ["build", "--out-dir", "${ctx.dir}/out/abs"], 0)?
+	check(exists!(ctx, "out/abs/assets.json"), "an absolute --out-dir inside the project did not write assets.json")?
+	# A directory ./joy wrote is emptied on rebuild, so nothing stale survives.
 	_ = joy_ok!(ctx, ["build", "--out-dir", "out/web"], 0)?
 	write!(ctx, "out/web/client/stale.js", "old")?
 	_ = joy_ok!(ctx, ["build", "--out-dir", "out/web"], 0)?
-	check(!exists!(ctx, "out/web/client/stale.js"), "a stale file survived a rebuild")
+	check(!exists!(ctx, "out/web/client/stale.js"), "a stale file survived a rebuild")?
+	check(!exists!(ctx, "out/web.joy-staging"), "a staging directory survived a rebuild")?
+	check(!exists!(ctx, "out/web.joy-old"), "a backup directory survived a rebuild")
 }
 
 build_broken! : Ctx => Try({}, [Failed(Str)])
@@ -975,7 +985,17 @@ build_broken! = |ctx| {
 	contains(out, "1 of 2 builds failed")?
 	contains(out, "built good")?
 	check(!exists!(ctx, "dist/client/bad/app.wasm"), "a failed bundle left a wasm behind")?
-	check(!exists!(ctx, "dist/assets.json"), "a failed build wrote assets.json")
+	check(!exists!(ctx, "dist/assets.json"), "a failed build wrote assets.json")?
+	check(!exists!(ctx, "dist.joy-staging"), "a failed build left a staging directory behind")?
+	# A failed rebuild leaves a previous good build intact.
+	_ = Path.utf8("${ctx.dir}/client/bad.roc").delete!()
+	_ = joy_ok!(ctx, ["build"], 0)?
+	before = read!(ctx, "dist/assets.json")?
+	write!(ctx, "client/bad.roc", app_source(platform_from(ctx, "client/bad.roc"), "\"bad\"", "", "broken = "))?
+	_ = joy_ok!(ctx, ["build"], 1)?
+	after = read!(ctx, "dist/assets.json")?
+	check(before == after, "a failed rebuild overwrote the previous dist/")?
+	check(!exists!(ctx, "dist.joy-staging"), "a failed rebuild left a staging directory behind")
 }
 
 build_own_warning! : Ctx => Try({}, [Failed(Str)])
