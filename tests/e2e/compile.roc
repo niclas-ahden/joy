@@ -1,7 +1,7 @@
 # Compile each browser test once, for tests/e2e/run.roc to run in every browser,
 # and stop with roc's report when one does not compile. e2e.roc runs this first.
 app [main!] {
-	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.32.0/3MnQnCrtfe6XS5qx58MnAGU6iWk8i1N24MYfoejcWeax.tar.zst",
+	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.33.0/Fq5bDZLSFweKhmVmrg3pQQykCJmvqZsmijkN9fLwARv2.tar.zst",
 }
 
 import pf.Cmd
