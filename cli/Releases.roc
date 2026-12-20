@@ -301,8 +301,8 @@ download! = |url| {
 	}
 }
 
-entry : Str -> Releases.Entry
-entry = |tag| {
+entry_for : Str -> Releases.Entry
+entry_for = |tag| {
 	tag,
 	date: "",
 	platform_url: "https://github.com/niclas-ahden/joy/releases/download/${tag}/P.tar.zst",
@@ -312,7 +312,7 @@ entry = |tag| {
 	roc_minimum: "",
 }
 
-many = ["0.45.0", "0.44.1", "0.44.0", "0.40.0", "0.36.1", "0.36.0", "0.35.2", "0.35.1", "0.35.0", "0.35.0-rc9"].map(entry)
+many = ["0.45.0", "0.44.1", "0.44.0", "0.40.0", "0.36.1", "0.36.0", "0.35.2", "0.35.1", "0.35.0", "0.35.0-rc9"].map(entry_for)
 
 expect Releases.is_newer("0.35.0", "0.35.0-rc9")
 expect Releases.is_newer("0.35.0-rc10", "0.35.0-rc9")
@@ -331,7 +331,7 @@ expect Releases.offers("0.35.0", many) == [
 # A candidate's own final release counts as a fix.
 expect Releases.offers("0.35.0-rc9", many).first() == Ok({ tag: "0.35.2", kind: Fixes, notes: "0.35.2" })
 expect Releases.offers("0.45.0", many) == []
-expect Releases.offers("2.1.0", ["2.3.0", "2.1.4"].map(entry)) == [{ tag: "2.3.0", kind: Features, notes: "2.3.0" }]
+expect Releases.offers("2.1.0", ["2.3.0", "2.1.4"].map(entry_for)) == [{ tag: "2.3.0", kind: Features, notes: "2.3.0" }]
 
 expect Releases.crossed("0.35.0", "0.44.1", many) == ["0.36.0", "0.40.0", "0.44.0"]
 expect Releases.crossed("0.35.0", "0.35.2", many) == []

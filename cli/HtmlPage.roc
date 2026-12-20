@@ -323,12 +323,12 @@ is_space = |byte| byte == ' ' or byte == '\n' or byte == '\t' or byte == '\r' or
 is_letter : U8 -> Bool
 is_letter = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= 'Z')
 
-renames = [("joy.js", "joy.11.js"), ("css/site.css", "css/site.22.css")]
+sample_renames = [("joy.js", "joy.11.js"), ("css/site.css", "css/site.22.css")]
 
-wasms = [("catalog", "catalog/app.33.wasm")]
+sample_wasms = [("catalog", "catalog/app.33.wasm")]
 
 rewritten : Str, Str -> Str
-rewritten = |html, page| HtmlPage.rewrite(html, page, "/static/", renames, wasms)
+rewritten = |html, page| HtmlPage.rewrite(html, page, "/static/", sample_renames, sample_wasms)
 
 expect rewritten("<script type=\"module\" src=\"./joy.js\"></script>", "index.html") == "<script type=\"module\" src=\"./joy.11.js\"></script>"
 expect rewritten("<script src=/static/joy.js?v=2></script><SCRIPT SRC='../joy.js'></SCRIPT>", "docs/page.html") == "<script src=/static/joy.11.js?v=2></script><SCRIPT SRC='../joy.11.js'></SCRIPT>"
@@ -345,5 +345,5 @@ expect rewritten("<img src=\"/static/joy.js\"><div data-joy-bundle=\"catalog\"><
 expect rewritten("<img srcset=\"css/site.css 1x,\n  /static/css/site.css 2x, other.png 3x\" poster=css/site.css>", "index.html") == "<img srcset=\"css/site.22.css 1x,\n  /static/css/site.22.css 2x, other.png 3x\" poster=css/site.22.css>"
 expect rewritten("<meta property=\"og:image\" content=\"/static/css/site.css\"><meta name=description content=\"css/site.css\">", "index.html") == "<meta property=\"og:image\" content=\"/static/css/site.22.css\"><meta name=description content=\"css/site.css\">"
 expect rewritten("<p style=\"background: url(css/site.css)\"></p><style>a { b: url('css/site.css') } /* css/site.css */</style>", "index.html") == "<p style=\"background: url(css/site.22.css)\"></p><style>a { b: url('css/site.22.css') } /* css/site.css */</style>"
-expect HtmlPage.unrewritten("<img data-src=\"css/site.css\" src=\"css/site.css\"><script>load('/static/css/site.css', \"other.css\")</script><p>css/site.css</p>", "index.html", "/static/", renames) == ["css/site.css", "/static/css/site.css"]
-expect HtmlPage.unrewritten("<div data-joy-bundle=\"catalog\" title=\"catalog\"></div><script src=\"joy.js\"></script>", "index.html", "/static/", renames) == []
+expect HtmlPage.unrewritten("<img data-src=\"css/site.css\" src=\"css/site.css\"><script>load('/static/css/site.css', \"other.css\")</script><p>css/site.css</p>", "index.html", "/static/", sample_renames) == ["css/site.css", "/static/css/site.css"]
+expect HtmlPage.unrewritten("<div data-joy-bundle=\"catalog\" title=\"catalog\"></div><script src=\"joy.js\"></script>", "index.html", "/static/", sample_renames) == []
