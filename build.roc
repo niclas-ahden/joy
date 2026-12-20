@@ -249,7 +249,11 @@ prepare_hot_platform! = || {
 		.map_try!(
 			|entry| {
 				text = entry.read_utf8!()?
-				Path.utf8(Path.display(entry).replace_first("platform/", "${hot_platform}/")).write_utf8!(text.replace_each("# hot: ", ""))
+				# The file name, not the listed path with "platform/" swapped out:
+				# on Windows that path is `platform\main.roc`, so it'd match
+				# nothing and the file would be written back over itself.
+				name = Path.display(Path.filename(entry)?)
+				Path.utf8("${hot_platform}/${name}").write_utf8!(text.replace_each("# hot: ", ""))
 			},
 		)?
 	Ok({})

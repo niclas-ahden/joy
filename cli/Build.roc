@@ -764,8 +764,8 @@ files_in! = |root, prefix| {
 		[],
 		|found, entry| {
 			name =
-				match Path.display(entry).split_last("/") {
-					Ok({ after, .. }) => after
+				match Path.filename(entry) {
+					Ok(file) => Path.display(file)
 					Err(_) => Path.display(entry)
 				}
 			relative = if (prefix.is_empty()) name else "${prefix}/${name}"
