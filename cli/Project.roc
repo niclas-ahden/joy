@@ -63,6 +63,24 @@ Project :: [].{
 			None
 		}
 
+	## `path` with `/` between its parts, as the rest of ./joy splits them. A path
+	## from Windows has `\`, and Windows takes either.
+	slashed! : Str => Str
+	slashed! = |path|
+		match System.target!().os() {
+			Windows(_) => path.replace_each("\\", "/")
+			_ => path
+		}
+
+	## Whether `path` starts at a root: `/`, or on Windows a drive, `C:\` or
+	## `C:/`, or a share, `\\server`.
+	is_absolute : Str -> Bool
+	is_absolute = |path| {
+		bytes = path.to_utf8()
+		drive = bytes.get(1) == Ok(':') and (bytes.get(2) == Ok('/') or bytes.get(2) == Ok('\\'))
+		path.starts_with("/") or path.starts_with("\\\\") or drive
+	}
+
 	## Byte order, the order bundles and files are listed in, so a listing
 	## is the same on every machine.
 	order : Str, Str -> [Before, Same, After]
@@ -313,12 +331,10 @@ roc_files! = |dir, skip, unreadable| {
 	entries.fold_try!(
 		[],
 		|found, entry| {
-			path = Path.display(entry)
-			name =
-				match path.split_last("/") {
-					Ok({ after, .. }) => after
-					Err(_) => path
-				}
+			# Joined with `/`, not the path as listed: on Windows that has `\`,
+			# and the rest of ./joy splits paths on `/`.
+			name = Path.display(Path.filename(entry) ?? entry)
+			path = "${dir}/${name}"
 			if name.starts_with(".") {
 				Ok(found)
 			} else {
@@ -425,6 +441,12 @@ package_cache! = || {
 	"${base}/roc/packages"
 }
 
+expect Project.is_absolute("/srv/app")
+expect Project.is_absolute("C:\\joy")
+expect Project.is_absolute("C:/joy")
+expect Project.is_absolute("\\\\server\\share")
+expect !Project.is_absolute("client/app.roc")
+expect !Project.is_absolute("C:")
 expect Project.valid_tag("CheckoutCart")
 expect Project.valid_tag("App2")
 expect !Project.valid_tag("2fa")

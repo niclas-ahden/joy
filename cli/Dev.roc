@@ -132,7 +132,7 @@ Dev :: [].{
 	start! : Dev.Options, List(Str) => Try({}, _)
 	start! = |options, roc| {
 		jobs = Build.parse_jobs!(Args.given(options.jobs))?
-		root = Path.display(Env.cwd!()?)
+		root = Project.slashed!(Path.display(Env.cwd!()?))
 
 		{ bundles, .. } = Project.find!()?
 		servers =
@@ -165,6 +165,7 @@ Dev :: [].{
 			Path.utf8(dir).create_all!()?
 		}
 		write_status!("Preparing the builds")?
+		_ = Path.utf8(running_file).delete!()
 		bundle_opt = setting!(Args.given(options.opt), "JOY_OPT") ?? "size"
 		specialize! = |given, variable| Build.specialize_flag(setting!(Args.given(given), variable).map_err(|_| NoValue))
 		bundle_roc = specialize!(options.specialize, "JOY_SPECIALIZE").concat(if (options.no_hot) [] else hot_platform!(bundles, root)?).concat(roc)
@@ -439,6 +440,9 @@ turn! = |state| {
 	if children.any(|child| child.ended) and !$state.children.any(|child| child.ended) {
 		write_status!("The server exited. ${after_exit}")?
 	}
+	if children.all(|child| child.ended) and !$state.children.all(|child| child.ended) {
+		_ = Path.utf8(running_file).delete!()
+	}
 	$state = { ..$state, children }
 	$state = { ..$state, watchers: $state.watchers.map_try!(|child| forward_output!(child, "./joy does not start it again."))? }
 	check_server!($state)
@@ -448,7 +452,8 @@ turn! = |state| {
 ## public/ and assets/.
 react! : DevState, List(Watch.Change) => Try(DevState, _)
 react! = |state, changes| {
-	paths = changes.map(|change| Path.display(change.path))
+	changed = changes.map_try!(|change| Ok({ kind: change.kind, path: Project.slashed!(Path.display(change.path)) }))?
+	paths = changed.map(|change| change.path)
 	var $state = state
 	# A bundle that appears or disappears changes the list of bundles.
 	if paths.any(|path| path.starts_with("${state.root}/client/") and path.ends_with(".roc")) {
@@ -456,7 +461,7 @@ react! = |state, changes| {
 	}
 	# A file that appears or disappears in assets/ or the public folder changes
 	# assets.json and generated/. Its pages reload when what reads them rebuilds.
-	if changes.any(|change| change.kind != Modified and [state.public_dir, "assets"].any(|dir| Path.display(change.path).starts_with("${state.root}/${dir}/"))) {
+	if changed.any(|change| change.kind != Modified and [state.public_dir, "assets"].any(|dir| change.path.starts_with("${state.root}/${dir}/"))) {
 		write_dev_files!($state.bundles, 0, state.public_dir, state.client_url)?
 	}
 	for path in paths {
@@ -648,6 +653,13 @@ handle_result! = |result, _events, _session, _build|
 				Ok({ before, .. }) => Path.utf8(before).create_all!()?
 				Err(_) => {}
 			}
+			# Windows refuses to replace the file of a program that runs, but
+			# lets it be renamed: the server goes on from the old build's new
+			# name until it restarts on this one.
+			if result.job.output.starts_with(".joy/dev/staging/servers/") {
+				_ = Path.utf8("${served}.old").delete!()
+				_ = Path.utf8(served).rename!(Path.utf8("${served}.old"))
+			}
 			Path.utf8(result.job.output).rename!(Path.utf8(served))?
 			# What this build read stays known while a later one fails.
 			match Path.utf8(result.job.inputs).read_bytes!() {
@@ -728,13 +740,15 @@ inputs_in! = |file|
 				.keep_if(|(_, index)| index % 2 == 0)
 				.map(|(part, _)| Str.from_utf8_lossy(part))
 				.keep_if(|path| !path.is_empty())
+				.map_try!(|path| Ok(Project.slashed!(path)))
+				?? []
 		Err(_) => []
 	}
 
 inputs_reach! : Str, List(Str) => Bool
 inputs_reach! = |name, paths| {
 	inputs = inputs_of!(name)
-	paths.any(|path| inputs.contains(path) or inputs.any(|input| !input.starts_with("/") and path.ends_with("/${input}")))
+	paths.any(|path| inputs.contains(path) or inputs.any(|input| !Project.is_absolute(input) and path.ends_with("/${input}")))
 }
 
 ## What to watch: the folders of every file a build read, apart from roc's
@@ -742,13 +756,14 @@ inputs_reach! = |name, paths| {
 watch_config! : Str, List(Project.Bundle), List(Str), Str, Bool => Try({ folders : List(Path), trees : List(Path), skip : List(Str), poll : [OsEvents, Every(Duration)] }, _)
 watch_config! = |root, bundles, servers, public_dir, poll| {
 	names = bundles.map(|bundle| bundle.id).concat(servers.map(server_name))
+	cache = Project.slashed!(Project.package_cache!())
 	folders =
 		names
 			.map_try!(|name| Ok(inputs_of!(name)))?
 			.join()
-			.map(|input| if (input.starts_with("/")) input else "${root}/${input}")
+			.map(|input| if (Project.is_absolute(input)) input else "${root}/${input}")
 			.keep_oks(folder_of)
-			.keep_if(|folder| !folder.contains("/.cache/roc/packages") and !folder.starts_with("${root}/.joy") and !folder.starts_with("${root}/client") and !folder.starts_with("${root}/${public_dir}") and !folder.starts_with("${root}/assets"))
+			.keep_if(|folder| !folder.contains("/.cache/roc/packages") and !folder.starts_with(cache) and !folder.starts_with("${root}/.joy") and !folder.starts_with("${root}/client") and !folder.starts_with("${root}/${public_dir}") and !folder.starts_with("${root}/assets"))
 	distinct = folders.fold([], |seen, folder| if (seen.contains(folder)) seen else seen.append(folder))
 	existing = distinct.keep_if_try!(|folder| Ok(Path.utf8(folder).is_dir!() ?? False))?
 	trees = ["client", public_dir, "assets"].keep_if_try!(|dir| Ok(Path.utf8(dir).is_dir!() ?? False))?
@@ -940,6 +955,11 @@ forward! = |site, target, request| {
 		return Ok(Server.respond(Response.from_status(501).with_body(Str.to_utf8("./joy dev does not pass an event stream through: it reads a backend's whole answer before it passes it on. Open the stream on ${base} itself while you develop.\n"))))
 	}
 	local = ["http://localhost", "http://127.0.0.1", "http://[::1]"].any(|start| base.starts_with(start))
+	# With no server to answer, the waiting page comes at once: Windows takes
+	# two seconds to refuse a connection to a port nobody listens on.
+	if site.server_url == Some(target) and !(Path.utf8(running_file).is_file!() ?? False) {
+		return server_down!(request, "./joy dev could not reach ${base}: the server is not running")
+	}
 	headers = Request.headers(request).drop_if(|header| hop_by_hop.contains(header.name.with_ascii_lowercased()) or (!local and header.name.caseless_ascii_equals("host")))
 	outgoing = request.with_uri("${base}${Request.uri(request)}").with_headers(headers)
 	match Http.send!(outgoing, {}) {
@@ -1119,6 +1139,9 @@ greet! = |events, session, build, failed|
 ## with the loop.
 status_file = ".joy/dev/status"
 
+## There while a server ./joy started runs, whether or not it answers yet.
+running_file = ".joy/dev/running"
+
 write_status! : Str => Try({}, _)
 write_status! = |status| Path.utf8(status_file).write_utf8!(status)
 
@@ -1129,6 +1152,7 @@ did_not_build = "The server did not build. roc's report is in the terminal."
 start_server! : Str, Str, List((Str, Str)) => Try(Started, _)
 start_server! = |root, name, env| {
 	write_status!("The server is starting")?
+	Path.utf8(running_file).write_utf8!("")?
 	process =
 		env
 			.fold(Cmd.new(OsStr.from_str("${root}/.joy/dev/servers/${name}/main")), |cmd, (key, value)| cmd.env(OsStr.from_str(key), OsStr.from_str(value)))

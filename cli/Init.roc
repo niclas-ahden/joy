@@ -103,7 +103,13 @@ Init :: [].{
 			}
 			move_into!(dir)?
 		}
-		here = Path.display(Env.cwd!()?)
+		here = Project.slashed!(Path.display(Env.cwd!()?))
+		match source {
+			Checkout(checkout) if drive(here) != drive(checkout) =>
+				return Build.fail!("The project is on ${drive(here)} and the Joy checkout on ${drive(checkout)}. roc names a platform by a path from the project, and there is none from one drive to another, so start the project on ${drive(checkout)}.")
+
+			_ => {}
+		}
 		install_command =
 			match source {
 				Checkout(checkout) => "roc run ${relative(here, "${checkout}/cli/main.roc")} init"
@@ -202,8 +208,9 @@ with_home = |typed, home|
 ## `..` in it.
 resolved : Str, Str -> Str
 resolved = |here, path| {
-	whole = if (path.starts_with("/")) path else "${here}/${path}"
-	parts = whole.split_on("/").fold(
+	whole = if (Project.is_absolute(path)) path else "${here}/${path}"
+	# Windows separates with `\` too, and starts at a drive, `C:`.
+	parts = whole.replace_each("\\", "/").split_on("/").fold(
 		[],
 		|kept, part|
 			if part == "" or part == "." {
@@ -214,13 +221,18 @@ resolved = |here, path| {
 				kept.append(part)
 			},
 	)
-	"/${Str.join_with(parts, "/")}"
+	match parts {
+		[first, ..] if first.ends_with(":") => Str.join_with(parts, "\\")
+		_ => "/${Str.join_with(parts, "/")}"
+	}
 }
 
 expect resolved("/home/me/dev", "todo") == "/home/me/dev/todo"
 expect resolved("/home/me/dev", "../todo") == "/home/me/todo"
 expect resolved("/home/me/dev", "./a/./b/") == "/home/me/dev/a/b"
 expect resolved("/home/me/dev", "/srv/app") == "/srv/app"
+expect resolved("C:\\Users\\me", "..\\todo") == "C:\\Users\\todo"
+expect resolved("C:\\Users\\me", "D:/srv/app") == "D:\\srv\\app"
 expect with_home("~/src/todo", "/home/me") == "/home/me/src/todo"
 expect with_home("~", "/home/me") == "/home/me"
 expect with_home("todo", "/home/me") == "todo"
@@ -246,7 +258,7 @@ checkout! = |given| {
 	if !(Path.utf8("${real}/platform/main.roc").is_file!() ?? False) or !(Path.utf8("${real}/www/runtime.js").is_file!() ?? False) {
 		return Build.fail!("${named} is not a Joy checkout: it needs platform/main.roc and www/runtime.js.")
 	}
-	Ok(Some(real))
+	Ok(Some(Project.slashed!(real)))
 }
 
 ## Where the templates can be read before one is picked: on GitHub, as they
@@ -360,7 +372,7 @@ own_program! = || {
 	if name.ends_with(".roc") {
 		# A path from where init runs, kept whole before init moves into the
 		# project.
-		source = if (name.starts_with("/")) name else "${Path.display(Env.cwd!()?)}/${name}"
+		source = if (Project.is_absolute(name)) name else "${Path.display(Env.cwd!()?)}/${name}"
 		return Ok(Source(source))
 	}
 	match Env.exe_path!() {
@@ -375,7 +387,7 @@ own_program! = || {
 ## renamed into place, which works while the old ./joy runs.
 install! : Own => Try({}, _)
 install! = |own| {
-	target = Path.utf8("joy")
+	target = Path.utf8(Build.executable!("joy"))
 	staged = Path.utf8(".joy.new")
 	match own {
 		Program(exe) => {
@@ -387,7 +399,7 @@ install! = |own| {
 			if same {
 				return Ok({})
 			}
-			if exe.copy!(staged).is_err() or staged.rename!(target).is_err() {
+			if exe.copy!(staged).is_err() or put_in_place!(staged, target).is_err() {
 				return Build.fail!("Could not copy ${Path.display(exe)} to ./joy.")
 			}
 			Ok({})
@@ -403,10 +415,32 @@ install! = |own| {
 					}
 				return Build.fail!("Could not build ./joy from ${source} with roc build --opt=dev:\n${said}")
 			}
-			if staged.rename!(target).is_err() {
+			if put_in_place!(staged, target).is_err() {
 				return Build.fail!("Could not move the built program to ./joy.")
 			}
 			Ok({})
+		}
+	}
+}
+
+## Rename `staged` to `target`. Windows refuses to replace the file of a
+## program that runs, the ./joy that started an upgrade say, but lets it be
+## renamed, so the old ./joy moves aside first and back if this fails.
+put_in_place! : Path, Path => Try({}, _)
+put_in_place! = |staged, target| {
+	aside = Path.utf8(".joy.old")
+	_ = aside.delete!()
+	moved = target.rename!(aside).is_ok()
+	match staged.rename!(target) {
+		Ok({}) => {
+			_ = aside.delete!()
+			Ok({})
+		}
+		Err(err) => {
+			if moved {
+				_ = aside.rename!(target)
+			}
+			Err(err)
 		}
 	}
 }
@@ -426,6 +460,17 @@ folder_of = |file|
 		Err(_) => "."
 	}
 
+## The drive a Windows path starts with, `C:`, or nothing.
+drive : Str -> Str
+drive = |path|
+	match path.to_utf8() {
+		[letter, ':', ..] => Str.from_utf8([letter, ':']) ?? ""
+		_ => ""
+	}
+
+expect drive("C:/Users/me") == "C:"
+expect drive("/home/me") == ""
+
 ## The path from the folder `from` to `to`, both absolute.
 relative : Str, Str -> Str
 relative = |from, to| {
@@ -441,3 +486,4 @@ relative = |from, to| {
 expect relative("/home/me/app/client", "/home/me/joy/platform/main.roc") == "../../joy/platform/main.roc"
 expect relative("/home/me/app/client/.", "/home/me/joy/platform/main.roc") == "../../joy/platform/main.roc"
 expect relative("/tmp/app/client", "/home/me/joy/platform/main.roc") == "../../../home/me/joy/platform/main.roc"
+expect relative("C:/Users/me/app/client", "C:/joy/platform/main.roc") == "../../../../joy/platform/main.roc"

@@ -32,6 +32,7 @@ import pf.Server
 import pf.Sleep
 import pf.Stderr
 import pf.Stdout
+import pf.System
 import http.Request
 import http.Response
 
@@ -47,7 +48,7 @@ main! = |args| {
 			[given, ..] => given
 			[] => ""
 		}
-	joy_root = Path.display(Env.cwd!()?)
+	joy_root = slashed!(Path.display(Env.cwd!()?))
 	if !(Path.utf8("cli/main.roc").is_file!() ?? False) {
 		Stderr.line!("Run the tests from the Joy repository's root.")?
 		return Err(Exit(2))
@@ -59,8 +60,15 @@ main! = |args| {
 			Ok(given) if !given.is_empty() => given
 			_ => "dev"
 		}
+	on_windows =
+		match System.target!().os() {
+			Windows(_) => Bool.True
+			_ => Bool.False
+		}
 	chosen = tests.keep_if(|(name, _)| name.contains(filter))
-	joy = "${joy_root}/cli/target/joy"
+	# With .exe on Windows: a program started by a path without one is looked
+	# for with .exe first, and an old joy.exe there would run instead.
+	joy = "${joy_root}/cli/target/${exe!("joy")}"
 
 	# One part of a run that main started: ./joy is built, and the tests are
 	# every `count`-th one from `index` on.
@@ -82,12 +90,15 @@ main! = |args| {
 		Err(_) => {}
 	}
 
+	if on_windows {
+		build_console!(joy_root)?
+	}
 	Stdout.line!("Building ./joy at --opt=${opt}")?
 	Path.utf8("cli/target").create_all!()?
-	_ = Path.utf8("cli/target/joy").delete!()
-	built = Cmd.new(OsStr.from_str("roc")).args(["build", "--opt=${opt}", "--output=cli/target/joy", "cli/main.roc"].map(OsStr.from_str)).run!()?
+	_ = Path.utf8(joy).delete!()
+	built = Cmd.new(OsStr.from_str("roc")).args(["build", "--opt=${opt}", "--output=${joy}", "cli/main.roc"].map(OsStr.from_str)).run!()?
 	said = Str.from_utf8_lossy(built.stdout_bytes.concat(built.stderr_bytes))
-	if !(Path.utf8("cli/target/joy").is_file!() ?? False) or !said.contains("0 errors and ") {
+	if !(Path.utf8(joy).is_file!() ?? False) or !said.contains("0 errors and ") {
 		Stderr.line!(said)?
 		return Err(Exit(1))
 	}
@@ -125,7 +136,7 @@ run_tests! = |chosen, { joy, joy_root, roc_cache }| {
 		started = Monotonic.now!()
 		# The real path: macOS keeps its temp dirs behind a symlink, and platform_from
 		# counts the folders it climbs.
-		outcome = Env.with_temp_dir!(|dir| test!({ dir: Path.display(dir.canonicalize!() ?? dir), joy, joy_root, roc_cache }))
+		outcome = Env.with_temp_dir!(|dir| test!({ dir: slashed!(Path.display(dir.canonicalize!() ?? dir)), joy, joy_root, roc_cache }))
 		took = Monotonic.since(Monotonic.now!(), started).to_millis()
 		match outcome {
 			Ok({}) => Stdout.line!("ok    ${name} (${took.to_str()} ms)")?
@@ -300,12 +311,43 @@ app_source = |platform_path, label, import_lines, extra|
 		"\n",
 	)
 
-## The path from `file`'s folder in the project to Joy's platform.
+## The file name of the program `name`: `name.exe` on Windows.
+exe! : Str => Str
+exe! = |name|
+	match System.target!().os() {
+		Windows(_) => "${name}.exe"
+		_ => name
+	}
+
+## `path` with `/` between its parts on Windows, which takes both, so it can go
+## into the JSON and the Roc the tests write as it is.
+slashed! : Str => Str
+slashed! = |path|
+	match System.target!().os() {
+		Windows(_) => path.replace_each("\\", "/")
+		_ => path
+	}
+
+## The path from `file`'s folder in the project to Joy's platform. roc takes
+## no absolute path there, so it climbs to the root first: on Windows the root
+## of the drive, which the project and Joy have to share.
 platform_from : Ctx, Str -> Str
 platform_from = |ctx, file| {
-	depth = "${ctx.dir}/${file}".split_on("/").drop_if(|part| part.is_empty()).len() - 1
-	"${Str.repeat("../", depth)}${ctx.joy_root.drop_prefix("/")}/platform/main.roc"
+	depth = unrooted("${ctx.dir}/${file}").split_on("/").drop_if(|part| part.is_empty()).len() - 1
+	"${Str.repeat("../", depth)}${unrooted(ctx.joy_root)}/platform/main.roc"
 }
+
+## `path` without its root, `/` or a drive's `C:\`, with `/` between its parts.
+unrooted : Str -> Str
+unrooted = |path| {
+	slashed = path.replace_each("\\", "/")
+	bytes = slashed.to_utf8()
+	without_drive = if (bytes.get(1) == Ok(':')) Str.from_utf8_lossy(bytes.drop_first(2)) else slashed
+	without_drive.drop_prefix("/")
+}
+
+expect unrooted("/home/me/joy") == "home/me/joy"
+expect unrooted("C:\\Users\\me\\joy") == "Users/me/joy"
 
 ## Write a bundle that renders `label`.
 bundle! : Ctx, Str, Str => Try({}, [Failed(Str)])
@@ -378,10 +420,17 @@ run_joy! = |ctx, args| run_joy_with!(ctx, args, [])
 ## Run ./joy with `envs` added to its environment.
 run_joy_with! : Ctx, List(Str), List((Str, Str)) => Try(Ran, [Failed(Str)])
 run_joy_with! = |ctx, args, envs| {
+	# On Windows through the console, which runs it as a person's own shell
+	# would, without the privileges that read any folder.
+	(program, words) =
+		match System.target!().os() {
+			Windows(_) => (console(ctx), ["run", ctx.joy])
+			_ => (ctx.joy, [])
+		}
 	output =
 		envs
-			.fold(Cmd.new(OsStr.from_str(ctx.joy)).env(OsStr.from_str("ROC_CACHE_DIR"), OsStr.from_str(ctx.roc_cache)), |cmd, (key, value)| cmd.env(OsStr.from_str(key), OsStr.from_str(value)))
-			.args(args.map(OsStr.from_str))
+			.fold(Cmd.new(OsStr.from_str(program)).env(OsStr.from_str("ROC_CACHE_DIR"), OsStr.from_str(ctx.roc_cache)), |cmd, (key, value)| cmd.env(OsStr.from_str(key), OsStr.from_str(value)))
+			.args(words.concat(args).map(OsStr.from_str))
 			.cwd(Path.utf8(ctx.dir))
 			.stderr(MergeWithStdout)
 			.timeout(Duration.minutes(5))
@@ -721,23 +770,81 @@ needs_tool! = |tool|
 
 chmod! : Ctx, Str, Str => Try({}, [Failed(Str)])
 chmod! = |ctx, mode, path| {
-	ran = Cmd.new(OsStr.from_str("chmod")).args([mode, path].map(OsStr.from_str)).cwd(Path.utf8(ctx.dir)).run!() ? |err| Failed("chmod: ${Str.inspect(err)}")
-	check(ran.status == Exited(0), "chmod ${mode} ${path} failed")
+	# Windows has no modes, so there 000 denies everyone reading, 555 denies
+	# everyone adding files and folders (all of writing would deny listing
+	# too) and 755 takes those back. Modes that make a file executable mean
+	# nothing there.
+	(program, args) =
+		match (System.target!().os(), mode) {
+			(Windows(_), "000") => ("icacls", [path, "/deny", "*S-1-1-0:(R)"])
+			(Windows(_), "555") => ("icacls", [path, "/deny", "*S-1-1-0:(WD,AD)"])
+			(Windows(_), "755") => ("icacls", [path, "/remove:d", "*S-1-1-0"])
+			(Windows(_), _) => return Ok({})
+			_ => ("chmod", [mode, path])
+		}
+	ran = Cmd.new(OsStr.from_str(program)).args(args.map(OsStr.from_str)).cwd(Path.utf8(ctx.dir)).run!() ? |err| Failed("${program}: ${Str.inspect(err)}")
+	check(ran.status == Exited(0), "${program} ${Str.join_with(args, " ")} failed:\n${Str.from_utf8_lossy(ran.stdout_bytes.concat(ran.stderr_bytes))}")
+}
+
+## The program cli/tests/console.cs, which runs ./joy where Ctrl-C reaches it
+## and at a console on Windows.
+console : Ctx -> Str
+console = |ctx| "${ctx.joy_root}/cli/target/console.exe"
+
+## Build cli/tests/console.cs with the C# compiler that comes with Windows.
+build_console! : Str => Try({}, _)
+build_console! = |joy_root| {
+	windows = Env.var_str!(OsStr.from_str("WINDIR")) ?? "C:\\Windows"
+	csc = "${windows}\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
+	out = "${joy_root}/cli/target/console.exe".replace_each("/", "\\")
+	Path.utf8("cli/target").create_all!()?
+	built = Cmd.new(OsStr.from_str(csc)).args(["/nologo", "/out:${out}", "cli\\tests\\console.cs"].map(OsStr.from_str)).run!()?
+	if built.status == Exited(0) {
+		Ok({})
+	} else {
+		Stderr.line!(Str.from_utf8_lossy(built.stdout_bytes.concat(built.stderr_bytes)))?
+		Err(Exit(1))
+	}
 }
 
 has_tool! : Str => Bool
-has_tool! = |tool|
-	match Cmd.new(OsStr.from_str(tool)).args([OsStr.from_str("--version")]).run!() {
+has_tool! = |tool| {
+	# Through cmd on Windows, which finds npm's tool.cmd as well as tool.exe.
+	command =
+		match System.target!().os() {
+			Windows(_) => Cmd.new(OsStr.from_str("cmd")).args(["/C", "${tool} --version"].map(OsStr.from_str))
+			_ => Cmd.new(OsStr.from_str(tool)).args([OsStr.from_str("--version")])
+		}
+	match command.run!() {
 		Ok(output) => output.status == Exited(0)
 		Err(_) => False
 	}
+}
 
 ## Nothing is still running the command `./joy dev` was given.
 stopped! : Str => Try({}, [Failed(Str)])
 stopped! = |command| {
-	left = Cmd.new(OsStr.from_str("pgrep")).args(["-f", command].map(OsStr.from_str)).run!() ? |err| Failed("pgrep: ${Str.inspect(err)}")
-	check(left.status == Exited(1), "${command} outlived ./joy dev:\n${Str.from_utf8_lossy(left.stdout_bytes)}")
+	left = running_with!(command)?
+	check(left.is_empty(), "${command} outlived ./joy dev:\n${left}")
 }
+
+## The command lines of the processes running `command`, one a line. On
+## Windows a tool from npm runs as node or as its own .exe, so the command
+## line is matched by what follows the tool's name.
+running_with! : Str => Try(Str, [Failed(Str)])
+running_with! = |command|
+	match System.target!().os() {
+		Windows(_) => {
+			part = (command.split_first(" ") ?? { before: "", after: command }).after.replace_each("'", "''")
+			script = "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*${part}*' } | ForEach-Object { $_.CommandLine }"
+			ran = Cmd.new(OsStr.from_str("powershell")).args(["-NoProfile", "-Command", script].map(OsStr.from_str)).run!() ? |err| Failed("powershell: ${Str.inspect(err)}")
+			Ok(Str.from_utf8_lossy(ran.stdout_bytes).trim())
+		}
+		_ => {
+			ran = Cmd.new(OsStr.from_str("pgrep")).args(["-f", command].map(OsStr.from_str)).run!() ? |err| Failed("pgrep: ${Str.inspect(err)}")
+			Ok(Str.from_utf8_lossy(ran.stdout_bytes).trim())
+		}
+	}
 
 ## Wait for a file the project's watcher writes to say `text`.
 file_says! : Ctx, Str, Str => Try({}, [Failed(Str)])
@@ -1012,7 +1119,7 @@ build_server! = |ctx| {
 	write!(ctx, "server/main.roc", server_source("built"))?
 	out = joy_ok!(ctx, ["build", "--server-opt", "dev"], 0)?
 	contains(out, "Built 1 bundle and the server into dist/")?
-	check(exists!(ctx, "dist/server/main"), "dist/server/main is missing")?
+	check(exists!(ctx, "dist/server/${exe!("main")}"), "dist/server/main is missing")?
 	_ = joy_ok!(ctx, ["build", "--no-server"], 0)?
 	check(!exists!(ctx, "dist/server"), "--no-server built the server")?
 	write!(ctx, "server/main.roc", "${server_source("built")}\nbroken = ")?
@@ -1030,7 +1137,7 @@ build_server_alone! = |ctx| {
 	out = joy_ok!(ctx, ["build", "--server-opt", "dev"], 0)?
 	contains(out, "Building the server at --opt=dev")?
 	contains(out, "Built the server into dist/")?
-	check(exists!(ctx, "dist/server/main"), "dist/server/main is missing")?
+	check(exists!(ctx, "dist/server/${exe!("main")}"), "dist/server/main is missing")?
 	check(exists!(ctx, "dist/client/robots.txt"), "public/ was not copied")?
 	check(!exists!(ctx, "dist/client/runtime.js"), "a project without bundles got a runtime.js")?
 	json = read!(ctx, "dist/assets.json")?
@@ -1092,13 +1199,19 @@ Dev : { child : Cmd.Child, out : Str }
 
 start_dev! : Ctx, List(Str), List((Str, Str)) => Try(Dev, [Failed(Str)])
 start_dev! = |ctx, args, envs| {
+	# On Windows in a process group of its own, which Ctrl-C can reach.
+	(program, words) =
+		match System.target!().os() {
+			Windows(_) => (console(ctx), ["group", ctx.joy])
+			_ => (ctx.joy, [])
+		}
 	child =
-		Cmd.new(OsStr.from_str(ctx.joy))
-			.args(["dev", "--jobs", "2"].concat(args).map(OsStr.from_str))
+		Cmd.new(OsStr.from_str(program))
+			.args(words.concat(["dev", "--jobs", "2"]).concat(args).map(OsStr.from_str))
 			.env(OsStr.from_str("ROC_CACHE_DIR"), OsStr.from_str(ctx.roc_cache))
 			.envs(envs.map(|(name, value)| (OsStr.from_str(name), OsStr.from_str(value))))
 			.cwd(Path.utf8(ctx.dir))
-			.stdin(Null)
+			.stdin(Pipe)
 			.stdout(Pipe)
 			.stderr(MergeWithStdout)
 			.spawn_leashed!()
@@ -1129,8 +1242,15 @@ wait_for! = |dev, part, count| {
 ## Ctrl-C, and the output up to the end.
 stop_dev! : Dev => Try(Str, [Failed(Str)])
 stop_dev! = |dev| {
-	pid = dev.child.pid()
-	_ = Cmd.new(OsStr.from_str("kill")).args(["-INT", pid.to_str()].map(OsStr.from_str)).run!()
+	match System.target!().os() {
+		# The console it runs on sends Ctrl-C for a line.
+		Windows(_) => {
+			_ = dev.child.write_bytes!(Str.to_utf8("\n"), Duration.seconds(5))
+		}
+		_ => {
+			_ = Cmd.new(OsStr.from_str("kill")).args(["-INT", dev.child.pid().to_str()].map(OsStr.from_str)).run!()
+		}
+	}
 	var $out = dev.out
 	var $reading = True
 	while $reading {
@@ -1171,8 +1291,15 @@ digits_of = |bytes, found|
 		_ => found
 	}
 
+## The URL with 127.0.0.1 for localhost, which ./joy dev listens on. Windows
+## names ::1 first, and each request would wait for it to be refused.
+loopback : Str -> Str
+loopback = |url| url.replace_first("//localhost:", "//127.0.0.1:")
+
+expect loopback("http://localhost:3000/books") == "http://127.0.0.1:3000/books"
+
 get! : Str => Try(Response, [Failed(Str)])
-get! = |url| Http.send!(Request.from_method(GET).with_uri(url), {}).map_err(|err| Failed("GET ${url}: ${Str.inspect(err)}"))
+get! = |url| Http.send!(Request.from_method(GET).with_uri(loopback(url)), {}).map_err(|err| Failed("GET ${url}: ${Str.inspect(err)}"))
 
 body_of : Response -> Str
 body_of = |response| Str.from_utf8_lossy(Response.body(response))
@@ -1190,7 +1317,7 @@ Events : { response : Http.StreamingResponse, seen : Str }
 listen! : Str => Try(Events, [Failed(Str)])
 listen! = |port| {
 	response =
-		Http.send_streaming!(Request.from_method(GET).with_uri("http://localhost:${port}/.joy/events"), { idle_timeout: After(Duration.seconds(90)) })
+		Http.send_streaming!(Request.from_method(GET).with_uri(loopback("http://localhost:${port}/.joy/events")), { idle_timeout: After(Duration.seconds(90)) })
 			? |err| Failed("could not open the event stream: ${Str.inspect(err)}")
 	Ok({ response, seen: "" })
 }
@@ -1205,6 +1332,21 @@ expect_event! = |events, name, count| {
 				$seen = Str.concat($seen, Str.from_utf8_lossy(chunk))
 			}
 			_ => return Err(Failed("the event stream ended before ${count.to_str()} ${name} events:\n${$seen}"))
+		}
+	}
+	Ok({ ..events, seen: $seen })
+}
+
+## Read the stream until it has sent `text`.
+expect_seen! : Events, Str => Try(Events, [Failed(Str)])
+expect_seen! = |events, text| {
+	var $seen = events.seen
+	while !$seen.contains(text) {
+		match Stream.next!(events.response.chunks()) {
+			One({ item: Ok(chunk), .. }) => {
+				$seen = Str.concat($seen, Str.from_utf8_lossy(chunk))
+			}
+			_ => return Err(Failed("the event stream ended before ${Str.inspect(text)}:\n${$seen}"))
 		}
 	}
 	Ok({ ..events, seen: $seen })
@@ -1437,8 +1579,9 @@ dev_assets! = |ctx| {
 	css = get!("http://localhost:${port}/css/site.css")?
 	check(body_of(css) == "body { margin: 0 }", "the saved file is not served at once")?
 	write!(ctx, "public/index.html", "<p>two</p>")?
-	events3 = expect_event!(events2, "asset", 2)?
-	contains(events3.seen, "event: asset\ndata: index.html\n")?
+	# Waited for by name: a save on Windows can be two changes, a truncate and
+	# a write, and so two events for the stylesheet.
+	_ = expect_seen!(events2, "event: asset\ndata: index.html\n")?
 	_ = stop_dev!(dev1)?
 	Ok({})
 }
@@ -1544,7 +1687,7 @@ dev_ctrl_c! = |ctx| {
 	app_port = port_after(dev1.out, "[server] app listening on")?
 	out = stop_dev!(dev1)?
 	contains(out, "Stopped")?
-	match Http.send!(Request.from_method(GET).with_uri("http://localhost:${app_port}/"), {}) {
+	match Http.send!(Request.from_method(GET).with_uri(loopback("http://localhost:${app_port}/")), {}) {
 		Err(HttpErr(_)) => Ok({})
 		other => Err(Failed("the project's server still answers after Ctrl-C: ${Str.inspect(other)}"))
 	}
@@ -1589,8 +1732,9 @@ dev_front_door! = |ctx| {
 	dev1 = wait_for!(dev, "built app", 1)?
 	port = port_after(dev1.out, "Starting on http://localhost")?
 	page = get!("http://localhost:${port}/books/7?sort=new")?
-	contains(body_of(page), "pages GET /books/7?sort=new host=localhost:${port}")?
-	posted = Http.send!(Request.from_method(POST).with_uri("http://localhost:${port}/api/books").with_body(Str.to_utf8("title=Dune")), {}) ? |err| Failed("POST: ${Str.inspect(err)}")
+	# The browser's Host, which loopback made 127.0.0.1.
+	contains(body_of(page), "pages GET /books/7?sort=new host=127.0.0.1:${port}")?
+	posted = Http.send!(Request.from_method(POST).with_uri(loopback("http://localhost:${port}/api/books")).with_body(Str.to_utf8("title=Dune")), {}) ? |err| Failed("POST: ${Str.inspect(err)}")
 	contains(body_of(posted), "api POST /api/books")?
 	contains(body_of(posted), "body=title=Dune")?
 	wasm = get!("http://localhost:${port}/static/app/app.wasm")?
@@ -1621,7 +1765,7 @@ dev_backend_down! = |ctx| {
 	check(Response.status(answer) == 502, "a request for a backend that is down got ${Response.status(answer).to_str()}")?
 	contains(body_of(answer), "./joy dev could not reach http://127.0.0.1:${closed}: client error (Connect). Is it running?")?
 	# An event stream never ends, so it is refused instead of awaited.
-	wants_stream = Request.from_method(GET).with_uri("http://localhost:${port}/events").with_headers([{ name: "Accept", value: "text/event-stream" }])
+	wants_stream = Request.from_method(GET).with_uri(loopback("http://localhost:${port}/events")).with_headers([{ name: "Accept", value: "text/event-stream" }])
 	stream = Http.send!(wants_stream, {}) ? |err| Failed("GET /events: ${Str.inspect(err)}")
 	check(Response.status(stream) == 501, "an event stream through the front door got ${Response.status(stream).to_str()}")?
 	contains(body_of(stream), "./joy dev does not pass an event stream through")?
@@ -1632,7 +1776,7 @@ dev_backend_down! = |ctx| {
 ## GET the way a browser opens a page.
 open_page! : Str => Try(Response, [Failed(Str)])
 open_page! = |url|
-	Http.send!(Request.from_method(GET).with_uri(url).with_headers([{ name: "Accept", value: "text/html,*/*" }]), {})
+	Http.send!(Request.from_method(GET).with_uri(loopback(url)).with_headers([{ name: "Accept", value: "text/html,*/*" }]), {})
 		.map_err(|err| Failed("GET ${url}: ${Str.inspect(err)}"))
 
 ## Wait for the page at `url` to say `text`.
@@ -1733,7 +1877,7 @@ dev_mounts! = |ctx| {
 	check(body_of(from_env) == "film bytes", "JOY_MOUNT did not serve its file: ${body_of(from_env)}")?
 
 	# A video player asks for parts of the file, to seek.
-	part = Http.send!(Request.from_method(GET).with_uri("${base}/videos/film.mp4").with_headers([{ name: "Range", value: "bytes=5-9" }]), {}).map_err(|err| Failed("the range request: ${Str.inspect(err)}"))?
+	part = Http.send!(Request.from_method(GET).with_uri(loopback("${base}/videos/film.mp4")).with_headers([{ name: "Range", value: "bytes=5-9" }]), {}).map_err(|err| Failed("the range request: ${Str.inspect(err)}"))?
 	check(Response.status(part) == 206 and body_of(part) == "bytes", "a mount did not answer a range request: ${Response.status(part).to_str()} ${body_of(part)}")?
 
 	download = get!("${base}/download/videos/film.mp4")?
@@ -1910,7 +2054,8 @@ generated_only_when_named! = |ctx| {
 	contains(public_roc, "\"robots.txt\",")?
 	# The listings are in byte order, so the checked-in package is the same
 	# on every machine whatever order the file system lists them in.
-	names = ["Z.txt", "a.txt", "b.txt", "b/c.txt", "m.txt", "q.txt", "q/r/s.txt", "x.txt", "y.txt", "z.txt"]
+	# No two differ only in case, which Windows and macOS take as one name.
+	names = ["Z.txt", "a.txt", "b.txt", "b/c.txt", "m.txt", "q.txt", "q/r/s.txt", "x.txt", "y.txt", "zz.txt"]
 	for name in names {
 		write!(ctx, "public/sorted/${name}", name)?
 	}
@@ -1940,7 +2085,7 @@ generated_build! = |ctx| {
 	contains(read!(ctx, "generated/Asset.roc")?, "(\"css/site.css\", \"css/site.css\"),")?
 	contains(read!(ctx, "dist/generated/Asset.roc")?, "(\"css/site.css\", \"css/${css}\"),")?
 	ran =
-		Cmd.new(OsStr.from_str("${ctx.dir}/dist/server/main"))
+		Cmd.new(OsStr.from_str("${ctx.dir}/dist/server/${exe!("main")}"))
 			.env(OsStr.from_str("JOY_ASSETS_JSON"), OsStr.from_str("${ctx.dir}/dist/assets.json"))
 			.cwd(Path.utf8(ctx.dir))
 			.run!()
@@ -1964,7 +2109,7 @@ generated_refuses! = |ctx| {
 	# A server compiled with the build's hashed names, given plain ones.
 	write!(ctx, "plain.json", "{ \"roots\": {}, \"joy\": \"joy.js\", \"bundles\": { \"app\": \"app/app.wasm\" }, \"assets\": { \"css/site.css\": \"css/site.css\" }, \"public\": [] }")?
 	ran =
-		Cmd.new(OsStr.from_str("${ctx.dir}/dist/server/main"))
+		Cmd.new(OsStr.from_str("${ctx.dir}/dist/server/${exe!("main")}"))
 			.env(OsStr.from_str("JOY_ASSETS_JSON"), OsStr.from_str("${ctx.dir}/plain.json"))
 			.cwd(Path.utf8(ctx.dir))
 			.run!()
@@ -1972,7 +2117,7 @@ generated_refuses! = |ctx| {
 	contains(Str.from_utf8_lossy(ran.stdout_bytes), "refused: AssetsDiffer(\"css/site.css\")")?
 	write!(ctx, "nobundle.json", "{ \"roots\": {}, \"joy\": \"joy.js\", \"bundles\": {}, \"assets\": {}, \"public\": [] }")?
 	missing =
-		Cmd.new(OsStr.from_str("${ctx.dir}/dist/server/main"))
+		Cmd.new(OsStr.from_str("${ctx.dir}/dist/server/${exe!("main")}"))
 			.env(OsStr.from_str("JOY_ASSETS_JSON"), OsStr.from_str("${ctx.dir}/nobundle.json"))
 			.cwd(Path.utf8(ctx.dir))
 			.run!()
@@ -2030,16 +2175,22 @@ generated_dev! = |ctx| {
 dev_watch! : Ctx => Try({}, [Failed(Str)])
 dev_watch! = |ctx| {
 	bundle!(ctx, "client/app.roc", "app")?
-	# A watcher that goes on in a child of its shell, which has to stop too.
-	dev = start_dev!(ctx, ["--watch", "echo started $$; sleep 987; echo never", "--watch", "printf 'one\\ntwo\\n'; exit 3"], [])?
+	# A watcher that goes on in a child of its shell, which has to stop too,
+	# and one that ends, each in the shell ./joy runs them with.
+	(long, short, waiting, ender) =
+		match System.target!().os() {
+			Windows(_) => ("echo started & ping -n 988 127.0.0.1 > nul & echo never", "(echo one& echo two& exit 3)", "ping -n 988", "(echo"),
+			_ => ("echo started $$; sleep 987; echo never", "printf 'one\\ntwo\\n'; exit 3", "sleep 987", "printf"),
+		}
+	dev = start_dev!(ctx, ["--watch", long, "--watch", short], [])?
 	dev1 = wait_for!(dev, "built app", 1)?
 	dev2 = wait_for!(dev1, "[echo] started", 1)?
-	dev3 = wait_for!(dev2, "[printf] two", 1)?
-	dev4 = wait_for!(dev3, "printf exited: Exited(3). ./joy does not start it again.", 1)?
-	check(dev4.out.split_on("printf exited").len() == 2, "a finished watcher was reported more than once")?
+	dev3 = wait_for!(dev2, "[${ender}] two", 1)?
+	dev4 = wait_for!(dev3, "${ender} exited: Exited(3). ./joy does not start it again.", 1)?
+	check(dev4.out.split_on("${ender} exited").len() == 2, "a finished watcher was reported more than once")?
 	_ = stop_dev!(dev4)?
-	left = Cmd.new(OsStr.from_str("pgrep")).args(["-f", "sleep 987"].map(OsStr.from_str)).run!() ? |err| Failed("pgrep: ${Str.inspect(err)}")
-	check(left.status == Exited(1), "a --watch command outlived ./joy dev:\n${Str.from_utf8_lossy(left.stdout_bytes)}")
+	left = running_with!(waiting)?
+	check(left.is_empty(), "a --watch command outlived ./joy dev:\n${left}")
 }
 
 dev_watch_first_start! : Ctx => Try({}, [Failed(Str)])
@@ -2047,7 +2198,13 @@ dev_watch_first_start! = |ctx| {
 	write!(ctx, "client/app.roc", asset_bundle_source(ctx, "client/app.roc", "made.css"))?
 	write!(ctx, "assets/other.css", "body {}")?
 	# Later than the first build, as a compiler that takes a moment would be.
-	dev = start_dev!(ctx, ["--watch", "sleep 3; printf 'p {}' > assets/made.css; sleep 987"], [])?
+	later =
+		match System.target!().os() {
+			# Not as long as dev_watch!'s, which looks for what outlived its ./joy.
+			Windows(_) => "ping -n 4 127.0.0.1 > nul & echo p {} > assets\\made.css & ping -n 986 127.0.0.1 > nul"
+			_ => "sleep 3; printf 'p {}' > assets/made.css; sleep 986"
+		}
+	dev = start_dev!(ctx, ["--watch", later], [])?
 	dev1 = wait_for!(dev, "app failed", 1)?
 	dev2 = wait_for!(dev1, "built app", 1)?
 	_ = stop_dev!(dev2)?
@@ -2140,10 +2297,10 @@ init_template! = |ctx| {
 	contains(readme, "    roc run ../")?
 	contains(readme, "/cli/main.roc init\n")?
 	lacks(readme, "<INSERT JOY INSTALL COMMAND HERE>")?
-	installed = Path.utf8("${ctx.dir}/my-app/joy")
+	installed = Path.utf8("${ctx.dir}/my-app/${exe!("joy")}")
 	check(installed.is_executable!() ?? False, "init did not install an executable ./joy")?
 	# The project's own ./joy builds it.
-	project = { ..ctx, dir: "${ctx.dir}/my-app", joy: "${ctx.dir}/my-app/joy" }
+	project = { ..ctx, dir: "${ctx.dir}/my-app", joy: "${ctx.dir}/my-app/${exe!("joy")}" }
 	built = joy_ok!(project, ["build"], 0)?
 	contains(built, "Built 1 bundle")?
 	# The page names joy.js from the site's root, and so its wasm, since a
@@ -2163,7 +2320,7 @@ init_other_templates! = |ctx| {
 		bundle_file = read!(ctx, "${name}/client/app.roc")?
 		lacks(bundle_file, "\"../../../../platform/main.roc\"")?
 		lacks(read!(ctx, "${name}/README.md")?, "<INSERT JOY INSTALL COMMAND HERE>")?
-		project = { ..ctx, dir: "${ctx.dir}/${name}", joy: "${ctx.dir}/${name}/joy" }
+		project = { ..ctx, dir: "${ctx.dir}/${name}", joy: "${ctx.dir}/${name}/${exe!("joy")}" }
 		built = joy_ok!(project, ["build"], 0)?
 		contains(built, "Built 1 bundle")?
 	}
@@ -2218,7 +2375,7 @@ init_existing_app! = |ctx| {
 	contains(out, "This directory has a Joy app already, so init only installed ./joy.")?
 	mine = read!(ctx, "client/app.roc")?
 	contains(mine, "\"mine\"")?
-	check(exists!(ctx, "joy"), "init did not install ./joy")?
+	check(exists!(ctx, exe!("joy")), "init did not install ./joy")?
 	check(!exists!(ctx, "client/Route.roc"), "init wrote a template over an app")
 }
 
@@ -2251,10 +2408,10 @@ init_interpreted! = |ctx| {
 			? |err| Failed("roc run cli/main.roc init did not run: ${Str.inspect(err)}")
 	out = Str.from_utf8_lossy(ran.stdout_bytes)
 	contains(out, "Started a project in my-app from the spa-pages template")?
-	check((Path.utf8("${ctx.dir}/my-app/joy").is_executable!() ?? False), "init did not install an executable ./joy:\n${out}")?
+	check((Path.utf8("${ctx.dir}/my-app/${exe!("joy")}").is_executable!() ?? False), "init did not install an executable ./joy:\n${out}")?
 	check(!exists!(ctx, "my-app/.joy.new"), "init left .joy.new behind")?
 	# The program init built runs on its own, from the project.
-	project = { ..ctx, dir: "${ctx.dir}/my-app", joy: "${ctx.dir}/my-app/joy" }
+	project = { ..ctx, dir: "${ctx.dir}/my-app", joy: "${ctx.dir}/my-app/${exe!("joy")}" }
 	listed = joy_ok!(project, ["bundles"], 0)?
 	contains(listed, "app  App  client/app.roc")?
 	built = joy_ok!(project, ["build"], 0)?
@@ -2729,7 +2886,7 @@ upgrade_moves! = |ctx| {
 	server = read!(ctx, "server/main.roc")?
 	contains(server, html_release("0.19.0"))?
 	contains(server, cli_platform)?
-	check(Path.utf8("${ctx.dir}/joy").is_executable!() ?? False, "upgrade did not install ./joy")?
+	check(Path.utf8("${ctx.dir}/${exe!("joy")}").is_executable!() ?? False, "upgrade did not install ./joy")?
 	# An older release can be named too.
 	older = joy_with!(ctx, ["upgrade", "0.35.1"], 0, as_release("0.35.1"))?
 	contains(older, "Moved back to Joy 0.35.1, from the newer 0.44.1.")?
@@ -2747,7 +2904,7 @@ upgrade_hands_off! = |ctx| {
 	lacks(out, "Run ./joy dev")?
 	contains(read!(ctx, "client/app.roc")?, joy_release("0.35.2"))?
 	check(!exists!(ctx, ".joy/upgrade"), "upgrade left the ./joy it built behind")?
-	check(Path.utf8("${ctx.dir}/joy").is_executable!() ?? False, "upgrade did not install ./joy")?
+	check(Path.utf8("${ctx.dir}/${exe!("joy")}").is_executable!() ?? False, "upgrade did not install ./joy")?
 	# The ./joy of a release that does not build changes nothing.
 	write!(ctx, "versions.json", read!(ctx, "versions.json")?.replace_each("${ctx.joy_root}/cli/main.roc", "${ctx.dir}/missing/main.roc"))?
 	failed = joy_with!(ctx, ["upgrade", "0.36.1"], 1, env)?
@@ -2790,16 +2947,22 @@ upgrade_at_terminal! = |ctx| {
 	contains(read!(ctx, "client/app.roc")?, joy_release("0.37.0"))
 }
 
-## Run ./joy upgrade at a pseudo terminal, press `keys` and return what it
-## printed.
+## Run ./joy upgrade at a terminal, press `keys` and return what it printed:
+## on a pseudo terminal from script on Unix, on a console of its own on
+## Windows, where what it printed is the console's text each time it changed.
 at_terminal! : Ctx, List((Str, Str)), List(Str) => Try(Str, [Failed(Str)])
 at_terminal! = |ctx, envs, keys| {
 	line = "stty cols 120 rows 30; ${ctx.joy} upgrade"
-	# util-linux's script, on Linux, knows --version and takes the command
-	# with -c. The BSD one, on macOS, takes it after the file.
-	args = if (has_tool!("script")) ["-qfc", line, "/dev/null"] else ["-q", "/dev/null", "sh", "-c", line]
+	(program, args) =
+		match System.target!().os() {
+			Windows(_) => (console(ctx), ["terminal", "120", "30", ctx.joy, "upgrade"])
+			# util-linux's script, on Linux, knows --version and takes the
+			# command with -c. The BSD one, on macOS, takes it after the file.
+			_ if has_tool!("script") => ("script", ["-qfc", line, "/dev/null"])
+			_ => ("script", ["-q", "/dev/null", "sh", "-c", line])
+		}
 	child =
-		Cmd.new(OsStr.from_str("script"))
+		Cmd.new(OsStr.from_str(program))
 			.args(args.map(OsStr.from_str))
 			.envs(envs.map(|(name, value)| (OsStr.from_str(name), OsStr.from_str(value))))
 			# ./joy never asks with CI set, which CI runners do.
@@ -2809,7 +2972,7 @@ at_terminal! = |ctx, envs, keys| {
 			.stdout(Pipe)
 			.stderr(MergeWithStdout)
 			.spawn_leashed!()
-			? |err| Failed("script did not start: ${Str.inspect(err)}")
+			? |err| Failed("${program} did not start: ${Str.inspect(err)}")
 	var $out = ""
 	var $left = keys
 	var $quiet = 0
@@ -2860,5 +3023,9 @@ upgrade_all_or_nothing! = |ctx| {
 	check(!exists!(ctx, "client/app.roc.upgrade") and !exists!(ctx, "scripts/check.roc.upgrade"), "a refused upgrade left its copies behind")?
 	_ = joy_with!(ctx, ["upgrade", "0.36.1"], 0, here)?
 	contains(read!(ctx, "scripts/check.roc")?, html_release("0.19.0"))?
-	check(Path.utf8("${ctx.dir}/scripts/check.roc").is_executable!() ?? False, "upgrade lost the mode of scripts/check.roc")
+	match System.target!().os() {
+		# Windows has no modes to keep.
+		Windows(_) => Ok({})
+		_ => check(Path.utf8("${ctx.dir}/scripts/check.roc").is_executable!() ?? False, "upgrade lost the mode of scripts/check.roc")
+	}
 }
