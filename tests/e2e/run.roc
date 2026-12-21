@@ -8,10 +8,12 @@ app [main!] {
 }
 
 import pf.Cmd
+import pf.Env
 import pf.OsStr
 import pf.Path
 import pf.Sleep
 import pf.Stdout
+import pf.System
 import pf.Utc
 import spec.Spec
 import Compiled
@@ -39,7 +41,7 @@ main! = |_args| {
 		{
 			test_command: [Compiled.binary!(Compiled.launcher_source)],
 			# Each test runs its own browser, on a port and in a folder of its own.
-			max_workers: 6,
+			max_workers: workers!(),
 			worker_envs: |_index| [],
 			before_each!: |_index| Ok({}),
 			per_test_timeout_ms: 120_000,
@@ -57,5 +59,17 @@ main! = |_args| {
 		Ok({})
 	} else {
 		Err(BrowserTestsFailed)
+	}
+}
+
+# How many tests run at once. Six Firefoxes are too many for a GitHub Windows
+# runner: tests that take 5 s alone took 25-60 s there and timed out, while
+# Chromium and WebKit kept up.
+workers! : () => U16
+workers! = || {
+	firefox = (Env.var_str!("JOY_BROWSER") ?? "") == "firefox"
+	match System.target!().os() {
+		Windows(_) if firefox => 2
+		_ => 6
 	}
 }
