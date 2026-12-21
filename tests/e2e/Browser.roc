@@ -12,6 +12,10 @@ import playwright.Playwright exposing [assert!]
 ## tests, through Playwright's assert!: each claim re-checks the page until it
 ## holds or the page's timeout expires, so the tests need no polling of their
 ## own.
+##
+## Chromium is the full build (`Full`), not Playwright's default headless
+## shell. On Windows the shell's renderer crashes laying out ~300 nested
+## elements, with or without Joy, where full Chromium and Edge get past 1,000.
 Browser :: [].{
 
 	## Like open!, at a page of an app by its path under the server, as in
@@ -31,7 +35,7 @@ Browser :: [].{
 		browser_type = match Env.var_str!("JOY_BROWSER") ?? "chromium" {
 			"firefox" => Firefox
 			"webkit" => WebKit
-			_ => Chromium(DefaultChannel)
+			_ => Chromium(Full)
 		}
 		Playwright.launch_page_with!(
 			{ new: Cmd.new, os_str: OsStr.from_str, spawn!: Cmd.Command.spawn_leashed!, millis: Duration.millis },
@@ -49,7 +53,7 @@ Browser :: [].{
 		(browser_type, permissions) = match engine {
 			"firefox" => (Firefox, [])
 			"webkit" => (WebKit, [])
-			_ => (Chromium(DefaultChannel), ["clipboard-read", "clipboard-write"])
+			_ => (Chromium(Full), ["clipboard-read", "clipboard-write"])
 		}
 		{ browser, page } = Playwright.launch_page_with!(
 			{ new: Cmd.new, os_str: OsStr.from_str, spawn!: Cmd.Command.spawn_leashed!, millis: Duration.millis },
@@ -68,7 +72,7 @@ Browser :: [].{
 		browser_type = match Env.var_str!("JOY_BROWSER") ?? "chromium" {
 			"firefox" => Firefox
 			"webkit" => WebKit
-			_ => Chromium(DefaultChannel)
+			_ => Chromium(Full)
 		}
 		{ browser, page } = Playwright.launch_page_with!(
 			{ new: Cmd.new, os_str: OsStr.from_str, spawn!: Cmd.Command.spawn_leashed!, millis: Duration.millis },
