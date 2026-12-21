@@ -147,7 +147,7 @@ chosen! = |current, releases, repo, no_input| {
 	Stdout.line!("This project is on Joy ${current}.\n")?
 	picked =
 		match Prompt.pick!("Upgrade to which release?", items) {
-			Ok(choice) => choice
+			Ok(chosen) => chosen
 			Err(_) => return Err(Exit(130))
 		}
 	if picked == stay {

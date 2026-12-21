@@ -226,17 +226,17 @@ expect key([13]) == Enter
 expect key([27]) == Cancel
 expect key([27, 91, 67]) == Other
 
-choice = |name, description, link| One({ name, description, link })
+listed = |name, description, link| One({ name, description, link })
 
-expect Prompt.listing([choice("Stay on 0.30.0", "", ""), choice("0.30.4", "Fixes only", "https://a/0.30.4"), Gap("... 2 more", []), choice("0.45.0", "Latest", "https://a/0.45.0")])
+expect Prompt.listing([listed("Stay on 0.30.0", "", ""), listed("0.30.4", "Fixes only", "https://a/0.30.4"), Gap("... 2 more", []), listed("0.45.0", "Latest", "https://a/0.45.0")])
 	== "  Stay on 0.30.0\n  0.30.4  Fixes only  https://a/0.30.4\n  ... 2 more\n  0.45.0  Latest      https://a/0.45.0"
 
 # Too narrow for the description, then for the link.
-expect row(choice("0.30.4", "Fixes only", "https://a/0.30.4"), { name: 6, description: 10 }, 30) == "  0.30.4  https://a/0.30.4"
-expect row(choice("0.30.4", "Fixes only", "https://a/0.30.4"), { name: 6, description: 10 }, 20) == "  0.30.4"
+expect row(listed("0.30.4", "Fixes only", "https://a/0.30.4"), { name: 6, description: 10 }, 30) == "  0.30.4  https://a/0.30.4"
+expect row(listed("0.30.4", "Fixes only", "https://a/0.30.4"), { name: 6, description: 10 }, 20) == "  0.30.4"
 
 expect {
-	items = Str.to_utf8("abcdefghijklmnopqrstuvwxyz0123").map(|byte| choice(Str.from_utf8([byte]) ?? "", "", ""))
+	items = Str.to_utf8("abcdefghijklmnopqrstuvwxyz0123").map(|byte| listed(Str.from_utf8([byte]) ?? "", "", ""))
 	drawn = view(items, 25, 0, { width: 80, height: 10, columns: { name: 0, description: 0 } })
 	drawn.top == 20 and drawn.count == 8 and drawn.text.contains("↑ 20 more") and drawn.text.contains("↓ 4 more")
 }
@@ -276,7 +276,7 @@ steps = |items, keys|
 			},
 	)
 
-gapped = [choice("Stay", "", ""), choice("0.35.2", "Fixes only", "l"), Gap("... 2 more", [{ name: "0.37.0", description: "", link: "l" }, { name: "0.40.0", description: "", link: "l" }]), choice("0.45.0", "Latest", "l")]
+gapped = [listed("Stay", "", ""), listed("0.35.2", "Fixes only", "l"), Gap("... 2 more", [{ name: "0.37.0", description: "", link: "l" }, { name: "0.40.0", description: "", link: "l" }]), listed("0.45.0", "Latest", "l")]
 
 picked_name = |result|
 	match result {

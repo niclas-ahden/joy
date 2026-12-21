@@ -192,7 +192,7 @@ CustomEffects := [].{
 		known = CustomEffects.defined(scripts.map(|script| script.source))
 		marked =
 			match wasms.map_try(JoyRuntime.ids_in) {
-				Ok(found) => found.join()
+				Ok(ids) => ids.join()
 				Err(problem) => return Err(Problems("Could not read the ids of the app's effects out of its wasm: ${Str.inspect(problem)}"))
 			}
 		used = marked.fold([], |seen, one| if (seen.contains(one)) seen else seen.append(one))

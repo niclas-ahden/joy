@@ -173,10 +173,10 @@ until = |bytes, from, stop| {
 is_space : U8 -> Bool
 is_space = |byte| byte == ' ' or byte == '\n' or byte == '\t' or byte == '\r' or byte == 12
 
-names = [("fonts/a.woff2", "fonts/a.11.woff2"), ("img/b.png", "img/b.22.png"), ("css/base.css", "css/base.33.css")]
+sample_names = [("fonts/a.woff2", "fonts/a.11.woff2"), ("img/b.png", "img/b.22.png"), ("css/base.css", "css/base.33.css")]
 
 rewritten : Str -> Str
-rewritten = |css| Stylesheet.rewrite(css, "css/site.css", "/static/", names)
+rewritten = |css| Stylesheet.rewrite(css, "css/site.css", "/static/", sample_names)
 
 expect rewritten("src: url(\"../fonts/a.woff2\") format(\"woff2\")") == "src: url(\"../fonts/a.11.woff2\") format(\"woff2\")"
 expect rewritten("a { background: url( ../img/b.png?v=1#x ) }") == "a { background: url( ../img/b.22.png?v=1#x ) }"
@@ -191,5 +191,5 @@ expect rewritten("/* url(../img/b.png) */ a{content:\"url(../img/b.png)\"} b{con
 expect rewritten("a{b:myurl(../img/b.png)} c{d:url(data:image/png;base64,AA==)} e{f:url(https://x/img/b.png)} g{h:url(missing.png)}") == "a{b:myurl(../img/b.png)} c{d:url(data:image/png;base64,AA==)} e{f:url(https://x/img/b.png)} g{h:url(missing.png)}"
 expect rewritten("x{y:url(../../img/b.png)} z{filter:url(\"#blur\")} w{v:url(") == "x{y:url(../../img/b.png)} z{filter:url(\"#blur\")} w{v:url("
 expect Stylesheet.named("@import \"a.css\"; b{c:url(d.png)} /* url(e.png) */") == ["a.css", "d.png"]
-expect Stylesheet.rewrite("x{y:url(img/b.png)}", "site.css", "/", names) == "x{y:url(img/b.22.png)}"
+expect Stylesheet.rewrite("x{y:url(img/b.png)}", "site.css", "/", sample_names) == "x{y:url(img/b.22.png)}"
 expect Stylesheet.references("@import \"base.css\"; a{b:url(../img/b.png)} c{d:url(/x.png)}", "css/site.css", "/static/") == ["css/base.css", "img/b.png"]

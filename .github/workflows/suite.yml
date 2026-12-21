@@ -205,9 +205,10 @@ jobs:
       # serves its ./joy build from per-worker caddy servers and smoke tests
       # ./joy dev, the full-stack ones run the server ./joy build wrote
       # against a scratch database. Caddy comes from the devShell on pinned
-      # legs and from the setup action on downloaded ones.
+      # legs and from the setup action on downloaded ones. Not on Windows:
+      # every suite needs ./joy, which has no Windows host yet.
       - name: Drive each example's and template's own suite
-        if: inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu'))
+        if: ${{ !startsWith(matrix.os, 'windows') && (inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu'))) }}
         run: ${{ steps.setup.outputs.prefix }} roc ./examples.roc --browser=all
 
   # SMALL_BUFFERS shrinks the host's outbound buffers so every render takes

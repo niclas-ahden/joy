@@ -71,7 +71,7 @@ Init :: [].{
 				return Stdout.line!("This directory has a Joy app already, so init only installed ./joy.")
 			}
 			# A Roc download is often unpacked where the project starts.
-			taken = (Path.utf8(".").list!() ?? []).map(|entry| Path.display(entry).drop_prefix("./")).drop_if(|name| name.starts_with(".") or name.starts_with("roc_nightly"))
+			taken = (Path.utf8(".").list!() ?? []).map(|entry| Path.display(Path.filename(entry) ?? entry)).drop_if(|name| name.starts_with(".") or name.starts_with("roc_nightly"))
 			if !taken.is_empty() {
 				start_beside!(dir, taken, options)?
 			}

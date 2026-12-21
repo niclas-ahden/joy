@@ -3,15 +3,17 @@
 # roc-playwright). Invoked by e2e.roc, which builds the examples, compiles the
 # tests (see compile.roc), serves the repo root and exports E2E_URL first.
 app [main!] {
-	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.32.0/3MnQnCrtfe6XS5qx58MnAGU6iWk8i1N24MYfoejcWeax.tar.zst",
+	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.33.0/Fq5bDZLSFweKhmVmrg3pQQykCJmvqZsmijkN9fLwARv2.tar.zst",
 	spec: "https://github.com/niclas-ahden/roc-spec/releases/download/0.7.1/GXr8UJ7VDaJ8HYykmVYtTjLs7X4bZeE9YDTzAHoVXFJ9.tar.zst",
 }
 
 import pf.Cmd
+import pf.Env
 import pf.OsStr
 import pf.Path
 import pf.Sleep
 import pf.Stdout
+import pf.System
 import pf.Utc
 import spec.Spec
 import Compiled
@@ -39,7 +41,7 @@ main! = |_args| {
 		{
 			test_command: [Compiled.binary!(Compiled.launcher_source)],
 			# Each test runs its own browser, on a port and in a folder of its own.
-			max_workers: 6,
+			max_workers: workers!(),
 			worker_envs: |_index| [],
 			before_each!: |_index| Ok({}),
 			per_test_timeout_ms: 120_000,
@@ -57,5 +59,17 @@ main! = |_args| {
 		Ok({})
 	} else {
 		Err(BrowserTestsFailed)
+	}
+}
+
+# How many tests run at once. Six Firefoxes are too many for a GitHub Windows
+# runner: tests that take 5 s alone took 25-60 s there and timed out, while
+# Chromium and WebKit kept up.
+workers! : () => U16
+workers! = || {
+	firefox = (Env.var_str!("JOY_BROWSER") ?? "") == "firefox"
+	match System.target!().os() {
+		Windows(_) if firefox => 2
+		_ => 6
 	}
 }

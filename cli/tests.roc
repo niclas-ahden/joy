@@ -329,7 +329,7 @@ exists! = |ctx, file| Path.utf8("${ctx.dir}/${file}").exists!() ?? False
 
 files_in! : Ctx, Str => List(Str)
 files_in! = |ctx, dir|
-	(Path.utf8("${ctx.dir}/${dir}").list!() ?? []).map(|entry| Path.display(entry).drop_prefix("${ctx.dir}/${dir}/"))
+	(Path.utf8("${ctx.dir}/${dir}").list!() ?? []).map(|entry| Path.display(Path.filename(entry) ?? entry))
 
 ## A small server on joy-cli-platform that answers every request with
 ## `body`, on the port in $PORT, and prints what $JOY_ASSETS_JSON says.

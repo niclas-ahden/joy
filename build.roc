@@ -24,7 +24,7 @@
 # for hot reloading (see `joy_hot` in host/host.rs), writing
 # build/<opt>/<name>.hot.wasm.
 app [main!] {
-	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.32.0/3MnQnCrtfe6XS5qx58MnAGU6iWk8i1N24MYfoejcWeax.tar.zst",
+	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.33.0/Fq5bDZLSFweKhmVmrg3pQQykCJmvqZsmijkN9fLwARv2.tar.zst",
 	runtime: "tools/runtime/main.roc",
 	weaver: "https://github.com/lukewilliamboswell/weaver/releases/download/0.10.2/7CdYzjBAJmprmnK45oTpmH6BXt76ZASN2Ck5uZQEoWsK.tar.zst",
 }
@@ -249,7 +249,11 @@ prepare_hot_platform! = || {
 		.map_try!(
 			|entry| {
 				text = entry.read_utf8!()?
-				Path.utf8(Path.display(entry).replace_first("platform/", "${hot_platform}/")).write_utf8!(text.replace_each("# hot: ", ""))
+				# The file name, not the listed path with "platform/" swapped out:
+				# on Windows that path is `platform\main.roc`, so it'd match
+				# nothing and the file would be written back over itself.
+				name = Path.display(Path.filename(entry)?)
+				Path.utf8("${hot_platform}/${name}").write_utf8!(text.replace_each("# hot: ", ""))
 			},
 		)?
 	Ok({})
