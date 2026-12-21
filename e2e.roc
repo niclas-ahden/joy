@@ -54,11 +54,9 @@ main! = |args| {
 	run!("roc", ["./build.roc", "--opt=${opt}"])?
 
 	# The browser tests of ./joy dev pass without running when there is no
-	# build/<opt>/joy-cli. It has no Windows host yet, and on macOS it does not
-	# always notice a saved file, so those tests wait forever there.
+	# build/<opt>/joy-cli. It has no Windows host yet.
 	match System.target!().os() {
 		Windows(_) => {}
-		MacOS(_) => {}
 		_ => run!("roc", ["build", "--opt=dev", "--output=build/${opt}/joy-cli", "cli/main.roc"])?
 	}
 

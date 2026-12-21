@@ -163,18 +163,10 @@ jobs:
         run: ${{ steps.setup.outputs.prefix }} roc ./tests.roc --opt=${{ matrix.opt }}
 
       # What ./joy does in a real project. It has no Windows host yet, and it
-      # does not depend on --opt, so one leg per roc is enough. Not on macOS
-      # yet: ./joy dev does not always notice a saved file there, and
-      # dev_assets! then waits forever.
+      # does not depend on --opt, so one leg per roc is enough.
       - name: Test ./joy
-        if: ${{ startsWith(matrix.os, 'ubuntu') && matrix.opt == 'speed' }}
+        if: ${{ !startsWith(matrix.os, 'windows') && matrix.opt == 'speed' }}
         run: ${{ steps.setup.outputs.prefix }} roc cli/tests.roc
-
-      # ./joy upgrade on macOS too. It never runs ./joy dev, so the trouble
-      # with saved files above does not reach it.
-      - name: Test ./joy upgrade
-        if: ${{ startsWith(matrix.os, 'macos') && matrix.opt == 'speed' }}
-        run: ${{ steps.setup.outputs.prefix }} roc cli/tests.roc upgrade
 
       # What only a real browser can prove: event dispatch, <dialog>,
       # History, fetch, timers, real input. Every engine Playwright bundles:
