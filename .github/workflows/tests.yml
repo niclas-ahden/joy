@@ -19,6 +19,10 @@ concurrency:
 permissions:
   contents: read
 
+# The macOS legs run on the self-hosted Mac (MAC_RUNNER) for a branch of this
+# repository, and on GitHub's macos-15 for a fork, so code from outside never
+# runs on the Mac.
+
 jobs:
   # What a PR has to pass. Speed on every system, plus the small-buffers leg
   # and the browser E2E suite in every engine on every system.
@@ -27,6 +31,7 @@ jobs:
     with:
       roc: '["pinned"]'
       label: Pinned
+      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
       opts: '["speed"]'
       extras: true
       e2e: all
@@ -38,6 +43,7 @@ jobs:
     with:
       roc: '["pinned"]'
       label: Advisory
+      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
       opts: '["dev", "size"]'
       e2e: all
 
@@ -71,6 +77,7 @@ jobs:
     with:
       roc: '["${{ needs.roc-release.outputs.tag }}"]'
       label: Roc release
+      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
       opts: '["speed"]'
       e2e: all
 
@@ -83,5 +90,6 @@ jobs:
     with:
       roc: '["${{ needs.roc-release.outputs.tag }}"]'
       label: Roc release
+      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
       opts: '["dev", "size"]'
       e2e: all
