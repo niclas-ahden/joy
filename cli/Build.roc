@@ -58,7 +58,7 @@ Build :: [].{
 	## Build with `options`, and `roc` given to every roc build as it is.
 	run! : Build.Options, List(Str) => Try({}, _)
 	run! = |options, roc| {
-		out = options.out_dir.drop_suffix("/")
+		out = resolve_out_dir!(options.out_dir)?
 		opt = options.opt
 		server_opt = options.server_opt
 		debug = options.debug
@@ -75,93 +75,37 @@ Build :: [].{
 		if bundles.is_empty() and server == None {
 			return fail!("There are no bundles under client/ and no server/main.roc, so there is nothing to build.")
 		}
-		# Before the output directory is emptied, so a build that cannot start
+		# Before the output directory is touched, so a build that cannot start
 		# leaves the last one as it was.
 		need_roc!()?
 		check_releases!(bundles)?
 		ensure_hosts!(bundles)?
 		run_before!(options.before)?
-		claim_output!(out, { debug, opt })?
+		check_output_target!(out)?
 
+		staging = "${out}.joy-staging"
+		_ = Path.utf8(staging).delete_all!()
 		public_dir = options.public_dir.drop_suffix("/")
-		# The hashes are of the source files, so the build's copy of
-		# generated/ exists before anything compiles, and the server and the
-		# bundles all build against it.
 		client_url = client_url!(Args.given(options.client_url))
-		{ names: assets, sheets } = hash_assets!(client_url)?
-		public_files = files_below!(public_dir)?
-		replace = generated_for_build!(out, bundles, assets, public_files, client_url)?
-
-		server_jobs =
-			match server {
-				Some(file) => {
-					Path.utf8("${out}/server").create_all!()?
-					target =
-						match options.server_target {
-							Ok(given) => ["--target=${given}"]
-							Err(NoValue) => []
-						}
-					args = ["build", "--opt=${server_opt}"].concat(specialize_flag(options.server_specialize)).concat(target).concat(if (Generated.used_by!(file)) replace else []).concat(roc)
-					[
-						{
-							name: "server",
-							file,
-							output: "${out}/server/${executable!("main")}",
-							args,
-							inputs: "",
-							own_warnings_fail: True,
-						},
-					]
-				}
-				None => []
+		built_result = build_into_staging!(staging, out, options, roc, bundles, server, { debug, opt, server_opt, jobs, public_dir, client_url })
+		match built_result {
+			Ok({ assets, public_files }) => {
+				swap_output!(staging, out)?
+				warn_about_paths!(assets, public_dir, public_files, client_url)
+				took = Monotonic.since(Monotonic.now!(), started)
+				built =
+					if bundles.is_empty() {
+						"the server"
+					} else {
+						"${bundles.len().to_str()} bundle${plural(bundles.len())}${if (server == None) "" else " and the server"}"
+					}
+				Stdout.line!("Built ${built} into ${out}/ in ${seconds(took)}")
 			}
-		bundle_jobs = bundles.map_try!(
-			|bundle| {
-				Path.utf8("${out}/client/${bundle.id}").create_all!()?
-				args = bundle_args(opt, debug, specialize_flag(options.specialize).concat(if (Generated.used_by!(bundle.file)) replace else []).concat(roc))
-				Ok({
-					name: bundle.id,
-					file: bundle.file,
-					output: "${out}/client/${bundle.id}/app.wasm",
-					args,
-					inputs: "",
-					own_warnings_fail: True,
-				})
-			},
-		)?
-		count = (server_jobs.len() + bundle_jobs.len()).to_str()
-		building =
-			if bundles.is_empty() {
-				"the server at --opt=${server_opt}"
-			} else {
-				"${count} at --opt=${opt}${if (server == None) "" else ", the server at --opt=${server_opt}"}"
+			Err(err) => {
+				_ = Path.utf8(staging).delete_all!()
+				Err(err)
 			}
-		Stdout.line!("Building ${building}${Compile.at_a_time(jobs)}")?
-		# The server starts first, since it is usually the longest build.
-		results = Compile.run_all!(server_jobs.concat(bundle_jobs), jobs, |result, _done| report!(result))?
-		failed = results.keep_if(|result| result.outcome == Failed)
-		if !failed.is_empty() {
-			return fail!("${failed.len().to_str()} of ${results.len().to_str()} builds failed, so ${out}/ is incomplete.")
 		}
-
-		names = name_bundles!(out, bundles)?
-		{ joy_name, runtime_name, effects_names } = write_joy_files!(out, bundles, names, debug)?
-
-		reserved = ["joy.js", "runtime.js", runtime_name, joy_name].concat(effects_names).concat(bundles.map(|bundle| "${bundle.id}/"))
-		copy_assets!(out, reserved, assets, sheets)?
-		public = copy_public!(out, public_dir, reserved.concat(assets.map(|(_, hashed)| hashed)), assets.map(|(plain, _)| plain), client_url, [("joy.js", joy_name)].concat(assets), names)?
-		write_assets_json!(out, joy_name, runtime_name, names, assets, public)?
-		write_marker!(out, { debug, opt, complete: True })?
-
-		warn_about_paths!(assets.map(|(plain, _)| plain), public_dir, public_files, client_url)
-		took = Monotonic.since(Monotonic.now!(), started)
-		built =
-			if bundles.is_empty() {
-				"the server"
-			} else {
-				"${bundles.len().to_str()} bundle${plural(bundles.len())}${if (server == None) "" else " and the server"}"
-			}
-		Stdout.line!("Built ${built} into ${out}/ in ${seconds(took)}")
 	}
 
 	## Every file below `root`, by its path from `root`, links skipped.
@@ -421,15 +365,15 @@ release_of! = |bundle| {
 ## Write the loader and the runtime of a build, and say what they are called.
 ## A project without bundles gets neither: its pages are its server's own, and
 ## assets.json keeps the plain names, which nothing asks for.
-write_joy_files! : Str, List(Project.Bundle), List((Str, Str)), Bool => Try({ joy_name : Str, runtime_name : Str, effects_names : List(Str) }, _)
-write_joy_files! = |out, bundles, names, debug| {
+write_joy_files! : Str, Str, List(Project.Bundle), List((Str, Str)), Bool => Try({ joy_name : Str, runtime_name : Str, effects_names : List(Str) }, _)
+write_joy_files! = |dir, display_out, bundles, names, debug| {
 	if bundles.is_empty() {
 		return Ok({ joy_name: "joy.js", runtime_name: "runtime.js", effects_names: [] })
 	}
-	wasms = names.map_try!(|(_, name)| Path.utf8("${out}/client/${name}").read_bytes!())?
+	wasms = names.map_try!(|(_, name)| Path.utf8("${dir}/client/${name}").read_bytes!())?
 	match CustomEffects.check!(bundles, wasms) {
 		Ok({}) => {}
-		Err(Problems(what)) => return Build.fail!("${what}\n\nThe custom effects do not check out, so ${out}/ is incomplete.")
+		Err(Problems(what)) => return Build.fail!("${what}\n\nThe custom effects do not check out, so ${display_out}/ is incomplete.")
 	}
 	match CustomEffects.brought!(bundles) {
 		[] => {}
@@ -441,18 +385,18 @@ write_joy_files! = |out, bundles, names, debug| {
 	effects_name = if (made.custom == "") "" else "effects.${short_hash(Crypt.hash!(Str.to_utf8(made.custom), Sha256))}.js"
 	runtime = if (made.custom == "") made.runtime else JoyRuntime.with_custom(made.runtime, effects_name)
 	if made.custom != "" {
-		Path.utf8("${out}/client/effects.js").write_utf8!(made.custom)?
-		Path.utf8("${out}/client/${effects_name}").write_utf8!(made.custom)?
+		Path.utf8("${dir}/client/effects.js").write_utf8!(made.custom)?
+		Path.utf8("${dir}/client/${effects_name}").write_utf8!(made.custom)?
 	}
 	# The runtime has to match the wasm, so joy.js imports it by a hashed
 	# name, which no cache keeps past a deploy. runtime.js stays beside it
 	# for pages that mount by hand.
 	runtime_name = "runtime.${short_hash(Crypt.hash!(Str.to_utf8(runtime), Sha256))}.js"
-	Path.utf8("${out}/client/runtime.js").write_utf8!(runtime)?
-	Path.utf8("${out}/client/${runtime_name}").write_utf8!(runtime)?
+	Path.utf8("${dir}/client/runtime.js").write_utf8!(runtime)?
+	Path.utf8("${dir}/client/${runtime_name}").write_utf8!(runtime)?
 	loader = Build.shipped_loader!(bundles, debug)?.replace_each("'./runtime.js'", "'./${runtime_name}'").replace_each("\"./runtime.js\"", "\"./${runtime_name}\"")
 	joy_name = "joy.${short_hash(Crypt.hash!(Str.to_utf8(loader), Sha256))}.js"
-	Path.utf8("${out}/client/${joy_name}").write_utf8!(loader)?
+	Path.utf8("${dir}/client/${joy_name}").write_utf8!(loader)?
 	Ok({ joy_name, runtime_name, effects_names: if (made.custom == "") [] else ["effects.js", effects_name] })
 }
 
@@ -504,14 +448,44 @@ ensure_host! = |checkout| {
 	Ok({})
 }
 
-## Take the output directory: only inside the project, never the project or
-## a parent of it, and never one that holds files ./joy did not write.
-claim_output! : Str, { debug : Bool, opt : Str } => Try({}, _)
-claim_output! = |out, settings| {
-	parts = out.split_on("/")
-	if out.is_empty() or out == "." or out.starts_with("/") or out.contains("\\") or parts.contains("..") or parts.contains(".") {
-		return Build.fail!("--out-dir must name a directory inside the project, not ${out}.")
+## Resolve `--out-dir` to a clean relative path inside the project. Accepts
+## absolute paths that point inside the project root, normalizing them relative
+## to the current working directory.
+resolve_out_dir! : Str => Try(Str, _)
+resolve_out_dir! = |given| {
+	trimmed = given.drop_suffix("/")
+	if trimmed.is_empty() or trimmed.contains("\\") {
+		return Build.fail!("--out-dir must name a directory inside the project, not ${trimmed}.")
 	}
+	rel =
+		if trimmed.starts_with("/") {
+			cwd = Path.display(Env.cwd!()?).drop_suffix("/")
+			canonical =
+				match Path.utf8(cwd).canonicalize!() {
+					Ok(real) => Path.display(real).drop_suffix("/")
+					Err(_) => cwd
+				}
+			if trimmed.starts_with("${cwd}/") {
+				trimmed.drop_prefix("${cwd}/")
+			} else if trimmed.starts_with("${canonical}/") {
+				trimmed.drop_prefix("${canonical}/")
+			} else {
+				return Build.fail!("--out-dir must name a directory inside the project, not ${trimmed}.")
+			}
+		} else {
+			trimmed
+		}
+	parts = rel.split_on("/")
+	if rel.is_empty() or rel == "." or rel.starts_with("/") or parts.contains("..") or parts.contains(".") or parts.contains("") {
+		return Build.fail!("--out-dir must name a directory inside the project, not ${trimmed}.")
+	}
+	Ok(rel)
+}
+
+## Check the output directory before staging: never overwrite a file, and never
+## replace a directory that holds files ./joy did not write.
+check_output_target! : Str => Try({}, _)
+check_output_target! = |out| {
 	dir = Path.utf8(out)
 	if dir.exists!() ?? False {
 		if !(dir.is_dir!() ?? False) {
@@ -521,10 +495,110 @@ claim_output! = |out, settings| {
 		if !entries.is_empty() and !(Path.utf8("${out}/.joy-output").is_file!() ?? False) {
 			return Build.fail!("${out}/ holds files ./joy did not write, so it will not empty it. Move them, or name another --out-dir.")
 		}
-		dir.delete_all!()?
 	}
-	Path.utf8("${out}/client").create_all!()?
-	write_marker!(out, { debug: settings.debug, opt: settings.opt, complete: False })
+	Ok({})
+}
+
+## Build into a staging directory so `out` stays live during compilation and
+## intact if the build fails.
+build_into_staging! : Str, Str, Build.Options, List(Str), List(Project.Bundle), [None, Some(Str)], { debug : Bool, opt : Str, server_opt : Str, jobs : Compile.Limit, public_dir : Str, client_url : Str } => Try({ assets : List(Str), public_files : List(Str) }, _)
+build_into_staging! = |staging, out, options, roc, bundles, server, settings| {
+	Path.utf8("${staging}/client").create_all!()?
+	write_marker!(staging, { debug: settings.debug, opt: settings.opt, complete: False })?
+
+	# The hashes are of the source files, so the build's copy of
+	# generated/ exists before anything compiles, and the server and the
+	# bundles all build against it.
+	{ names: assets, sheets } = hash_assets!(settings.client_url)?
+	public_files = files_below!(settings.public_dir)?
+	replace = generated_for_build!(staging, bundles, assets, public_files, settings.client_url)?
+
+	server_jobs =
+		match server {
+			Some(file) => {
+				Path.utf8("${staging}/server").create_all!()?
+				target =
+					match options.server_target {
+						Ok(given) => ["--target=${given}"]
+						Err(NoValue) => []
+					}
+				args = ["build", "--opt=${settings.server_opt}"].concat(Build.specialize_flag(options.server_specialize)).concat(target).concat(if (Generated.used_by!(file)) replace else []).concat(roc)
+				[
+					{
+						name: "server",
+						file,
+						output: "${staging}/server/${executable!("main")}",
+						args,
+						inputs: "",
+						own_warnings_fail: True,
+					},
+				]
+			}
+			None => []
+		}
+	bundle_jobs = bundles.map_try!(
+		|bundle| {
+			Path.utf8("${staging}/client/${bundle.id}").create_all!()?
+			args = Build.bundle_args(settings.opt, settings.debug, Build.specialize_flag(options.specialize).concat(if (Generated.used_by!(bundle.file)) replace else []).concat(roc))
+			Ok({
+				name: bundle.id,
+				file: bundle.file,
+				output: "${staging}/client/${bundle.id}/app.wasm",
+				args,
+				inputs: "",
+				own_warnings_fail: True,
+			})
+		},
+	)?
+	count = (server_jobs.len() + bundle_jobs.len()).to_str()
+	building =
+		if bundles.is_empty() {
+			"the server at --opt=${settings.server_opt}"
+		} else {
+			"${count} at --opt=${settings.opt}${if (server == None) "" else ", the server at --opt=${settings.server_opt}"}"
+		}
+	Stdout.line!("Building ${building}${Compile.at_a_time(settings.jobs)}")?
+	# The server starts first, since it is usually the longest build.
+	results = Compile.run_all!(server_jobs.concat(bundle_jobs), settings.jobs, |result, _done| Build.report!(result))?
+	failed = results.keep_if(|result| result.outcome == Failed)
+	if !failed.is_empty() {
+		return Build.fail!("${failed.len().to_str()} of ${results.len().to_str()} builds failed, so ${out}/ is incomplete.")
+	}
+
+	names = name_bundles!(staging, bundles)?
+	{ joy_name, runtime_name, effects_names } = write_joy_files!(staging, out, bundles, names, settings.debug)?
+
+	reserved = ["joy.js", "runtime.js", runtime_name, joy_name].concat(effects_names).concat(bundles.map(|bundle| "${bundle.id}/"))
+	copy_assets!(staging, out, reserved, assets, sheets)?
+	public = copy_public!(staging, out, settings.public_dir, reserved.concat(assets.map(|(_, hashed)| hashed)), assets.map(|(plain, _)| plain), settings.client_url, [("joy.js", joy_name)].concat(assets), names)?
+	write_assets_json!(staging, joy_name, runtime_name, names, assets, public)?
+	write_marker!(staging, { debug: settings.debug, opt: settings.opt, complete: True })?
+	Ok({ assets: assets.map(|(plain, _)| plain), public_files })
+}
+
+## Atomically swap a completed staging directory into `out`. Both live in the
+## same parent directory, so renames stay on one filesystem.
+swap_output! : Str, Str => Try({}, _)
+swap_output! = |staging, out| {
+	target = Path.utf8(out)
+	staged = Path.utf8(staging)
+	if target.exists!() ?? False {
+		backup = Path.utf8("${out}.joy-old")
+		_ = backup.delete_all!()
+		target.rename!(backup)?
+		match staged.rename!(target) {
+			Ok({}) => {
+				_ = backup.delete_all!()
+				Ok({})
+			}
+			Err(err) => {
+				_ = backup.rename!(target)
+				Err(err)
+			}
+		}
+	} else {
+		staged.rename!(target)
+	}
 }
 
 ## The marker says ./joy owns the directory, and how it was built, so a test
@@ -666,19 +740,19 @@ warn_about_paths! = |assets, public_dir, public_files, client_url| {
 
 ## Copy assets/ into client/ under the hashed names, each stylesheet as
 ## [hash_assets!] rewrote it.
-copy_assets! : Str, List(Str), List((Str, Str)), List((Str, Str)) => Try({}, _)
-copy_assets! = |out, reserved, assets, sheets|
+copy_assets! : Str, Str, List(Str), List((Str, Str)), List((Str, Str)) => Try({}, _)
+copy_assets! = |dir, display_out, reserved, assets, sheets|
 	assets.fold_try!(
 		{},
 		|_, (file, hashed)| {
 			if taken(reserved, hashed) {
 				return Build.fail!("assets/${file} would be written to ${hashed}, which ./joy writes itself.")
 			}
-			destination = Path.utf8("${out}/client/${hashed}")
+			destination = Path.utf8("${dir}/client/${hashed}")
 			create_parent!(destination)?
 			match sheets.find_first(|(sheet, _)| sheet == file) {
 				Ok((_, text)) => destination.write_utf8!(text)
-				Err(_) => copy_file!("assets/${file}", destination)
+				Err(_) => copy_file!("assets/${file}", destination, "${display_out}/client/${hashed}")
 			}
 		},
 	)
@@ -686,8 +760,8 @@ copy_assets! = |out, reserved, assets, sheets|
 ## Copy public/ into client/ byte for byte, apart from HTML, where the paths
 ## to the files in `renames` get the hashed names and each bundle root its
 ## wasm, see HtmlPage.
-copy_public! : Str, Str, List(Str), List(Str), Str, List((Str, Str)), List((Str, Str)) => Try(List(Str), _)
-copy_public! = |out, public_dir, reserved, asset_files, client_url, renames, names| {
+copy_public! : Str, Str, Str, List(Str), List(Str), Str, List((Str, Str)), List((Str, Str)) => Try(List(Str), _)
+copy_public! = |dir, display_out, public_dir, reserved, asset_files, client_url, renames, names| {
 	files = files_below!(public_dir)?
 	files.fold_try!(
 		{},
@@ -698,13 +772,13 @@ copy_public! = |out, public_dir, reserved, asset_files, client_url, renames, nam
 			if asset_files.contains(file) {
 				return Build.fail!("${file} is in both ${public_dir}/ and assets/, and one would silently win.")
 			}
-			destination = Path.utf8("${out}/client/${file}")
+			destination = Path.utf8("${dir}/client/${file}")
 			create_parent!(destination)?
 			if file.ends_with(".html") or file.ends_with(".htm") {
 				html = read_text!("${public_dir}/${file}")?
 				destination.write_utf8!(HtmlPage.rewrite(html, file, client_url, renames, names))
 			} else {
-				copy_file!("${public_dir}/${file}", destination)
+				copy_file!("${public_dir}/${file}", destination, "${display_out}/client/${file}")
 			}
 		},
 	)?
@@ -718,11 +792,11 @@ read_text! = |path|
 		Err(err) => Project.could_not!("read ${path}", err)
 	}
 
-copy_file! : Str, Path.Path => Try({}, [Exit(I32)])
-copy_file! = |path, destination|
+copy_file! : Str, Path.Path, Str => Try({}, [Exit(I32)])
+copy_file! = |path, destination, display_dest|
 	match Path.utf8(path).copy!(destination) {
 		Ok(_) => Ok({})
-		Err(err) => Project.could_not!("copy ${path} to ${Path.display(destination)}", err)
+		Err(err) => Project.could_not!("copy ${path} to ${display_dest}", err)
 	}
 
 taken : List(Str), Str -> Bool
