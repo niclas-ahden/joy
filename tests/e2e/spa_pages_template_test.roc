@@ -20,7 +20,7 @@ main! = |_args| {
 	dir = "build/${opt}/spa_pages_template"
 	HotDev.init!(dir, "spa-pages")?
 
-	started = HotDev.run!(dir, "", "8778")?
+	started = HotDev.run!(dir, "")?
 	{ page, url, .. } = started
 	HotDev.open!(page, "${url}/", "nav a")?
 	HotDev.shows!(page, "h1", "Home")?

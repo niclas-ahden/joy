@@ -1,10 +1,12 @@
 import pf.Cmd
+import pf.Duration
 import pf.Env
 import pf.Monotonic
 import pf.OsStr
 import pf.Path
 import pf.Sleep
 import pf.Stderr
+import pf.Tcp
 import Browser
 
 ## Shared plumbing for the browser tests of hot reloading, which run ./joy dev on
@@ -23,11 +25,11 @@ HotDev :: [].{
 
 	## Run ./joy dev with `args` on a fresh copy of `fixture`, named `name`, and open
 	## a browser.
-	start! = |name, fixture, args, port| {
+	start! = |name, fixture, args| {
 		opt = Env.var_str!("JOY_OPT") ?? "speed"
 		dir = "build/${opt}/${name}"
 		_ = shell("rm -rf ${dir} && cp -r tests/e2e/${fixture} ${dir}").run!()?
-		HotDev.run!(dir, args, port)
+		HotDev.run!(dir, args)
 	}
 
 	## An empty folder at `dir`, for a test to write its own project in.
@@ -48,8 +50,12 @@ HotDev :: [].{
 	}
 
 	## Run ./joy dev with `args` on the project at `dir`, a folder of build/<opt>/, and
-	## open a browser.
-	run! = |dir, args, port| {
+	## open a browser. The port is one the operating system picks, so another run
+	## on this machine, such as a second CI runner, never answers in its place.
+	run! = |dir, args| {
+		probe = Tcp.listen!("127.0.0.1", 0, Duration.seconds(5))?
+		port = probe.local_port!()?.to_str()
+		probe.close!()?
 		dev = shell("cd ${dir} && exec ../joy-cli dev --port ${port} ${args} > ${dev_log(dir)} 2>&1").spawn_leashed!()?
 		watchdog = watchdog!()?
 		{ browser, page } = Browser.launch!()?

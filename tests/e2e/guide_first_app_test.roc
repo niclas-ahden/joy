@@ -38,7 +38,7 @@ main! = |_args| {
 	}
 	Path.utf8("${dir}/public/index.html").write_utf8!(page_html.replace_first("data-joy-bundle=\"app\"", "data-joy-bundle=\"counter\""))?
 
-	started = HotDev.run!(dir, "", "8777")?
+	started = HotDev.run!(dir, "")?
 	{ page, url, .. } = started
 	HotDev.open!(page, "${url}/", "[data-joy-bundle=counter] button")?
 	page.find("[data-joy-bundle=counter] button:nth-of-type(2)").click!()?
