@@ -28,7 +28,7 @@ main! = |_args| {
 	}
 	Path.utf8("${dir}/public/index.html").write_utf8!("<div data-joy-bundle=\"main\"></div>\n<script type=\"module\" src=\"./joy.js\"></script>\n")?
 
-	started = HotDev.run!(dir, "", "8780")?
+	started = HotDev.run!(dir, "")?
 	{ page, url, .. } = started
 	HotDev.open!(page, "${url}/", "#share")?
 

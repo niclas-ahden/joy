@@ -14,7 +14,7 @@ main! = |_args| {
 	if !HotDev.has_cli!() {
 		return Ok({})
 	}
-	started = HotDev.start!("hot_shared", "hot_project", "--serve-files", "8772")?
+	started = HotDev.start!("hot_shared", "hot_project", "--serve-files")?
 	{ dir, page, url, .. } = started
 	HotDev.open!(page, "${url}/", "[data-joy-mounted]")?
 	page.find("#inc").click!()?

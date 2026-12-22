@@ -14,7 +14,7 @@ main! = |_args| {
 	if !HotDev.has_cli!() {
 		return Ok({})
 	}
-	started = HotDev.start!("hot_client", "hot_project", "--serve-files", "8770")?
+	started = HotDev.start!("hot_client", "hot_project", "--serve-files")?
 	{ dir, page, url, .. } = started
 	file = "${dir}/client/app.roc"
 	HotDev.open!(page, "${url}/", "[data-joy-mounted]")?

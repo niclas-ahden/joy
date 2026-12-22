@@ -14,7 +14,7 @@ main! = |_args| {
 	if !HotDev.has_cli!() {
 		return Ok({})
 	}
-	started = HotDev.start!("hot_bundles", "hot_pages", "", "8774")?
+	started = HotDev.start!("hot_bundles", "hot_pages", "")?
 	{ dir, page, url, .. } = started
 	cart = "${dir}/client/Shop/cart.roc"
 	HotDev.open!(page, "${url}/", "#other[data-joy-mounted]")?

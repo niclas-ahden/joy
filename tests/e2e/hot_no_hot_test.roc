@@ -12,7 +12,7 @@ main! = |_args| {
 	if !HotDev.has_cli!() {
 		return Ok({})
 	}
-	started = HotDev.start!("hot_no_hot", "hot_pages", "--no-hot", "8776")?
+	started = HotDev.start!("hot_no_hot", "hot_pages", "--no-hot")?
 	{ dir, page, url, .. } = started
 	HotDev.open!(page, "${url}/", "#other[data-joy-mounted]")?
 	page.find("#cart-inc").click!()?

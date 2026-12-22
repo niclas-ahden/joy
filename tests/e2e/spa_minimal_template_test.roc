@@ -17,7 +17,7 @@ main! = |_args| {
 	dir = "build/${opt}/spa_minimal_template"
 	HotDev.init!(dir, "spa-minimal")?
 
-	started = HotDev.run!(dir, "", "8781")?
+	started = HotDev.run!(dir, "")?
 	{ page, url, .. } = started
 	HotDev.open!(page, "${url}/", "h1")?
 	HotDev.shows!(page, "h1", "A Joy app")?
