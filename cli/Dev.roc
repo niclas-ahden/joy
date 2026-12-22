@@ -65,6 +65,7 @@ Dev :: [].{
 		no_hot : Bool,
 		watch : List(Str),
 		opt : Try(Str, [NoValue]),
+		stack_size : Try(Str, [NoValue]),
 		specialize : Try(Str, [NoValue]),
 		server_specialize : Try(Str, [NoValue]),
 	}
@@ -90,6 +91,7 @@ Dev :: [].{
 				events_port: Opt.maybe(named("events-port", "port", "Port the page connects to for hot reloading. (default: the last one used, or a free one, $JOY_EVENTS_PORT)")),
 				jobs: Opt.maybe(named("jobs", "n", "Run at most N builds at once. (default: all at once)")),
 				opt: Opt.maybe(named("opt", "level", "roc --opt for the bundles: size, speed or dev. (default: size, $JOY_OPT)")),
+				stack_size: Opt.maybe(named("stack-size", "bytes", "The bundles' wasm stack size in bytes (roc --wasm-stack-size). (default: 1048576, $JOY_STACK_SIZE)")),
 				specialize: Opt.maybe_str({ short: "", long: "specialize", help: "roc --specialize for the bundles: yes or no. (default: roc's, $JOY_SPECIALIZE)" }),
 				server_specialize: Opt.maybe_str({ short: "", long: "server-specialize", help: "roc --specialize for the servers: yes or no. (default: roc's, $JOY_SERVER_SPECIALIZE)" }),
 			}.Cli,
@@ -167,6 +169,7 @@ Dev :: [].{
 		write_status!("Preparing the builds")?
 		_ = Path.utf8(running_file).delete!()
 		bundle_opt = setting!(Args.given(options.opt), "JOY_OPT") ?? "size"
+		bundle_stack_size = Build.parse_stack_size!(Args.given(options.stack_size))?
 		specialize! = |given, variable| Build.specialize_flag(setting!(Args.given(given), variable).map_err(|_| NoValue))
 		bundle_roc = specialize!(options.specialize, "JOY_SPECIALIZE").concat(if (options.no_hot) [] else hot_platform!(bundles, root)?).concat(roc)
 		server_roc = specialize!(options.server_specialize, "JOY_SERVER_SPECIALIZE").concat(roc)
@@ -255,7 +258,7 @@ Dev :: [].{
 
 		write_dev_files!(bundles, events_port, public_dir, client_url)?
 		names = servers.map(server_name)
-		bundle_jobs = bundles.map(|bundle| bundle_job(bundle, bundle_opt, bundle_roc))
+		bundle_jobs = bundles.map(|bundle| bundle_job(bundle, bundle_opt, bundle_stack_size, bundle_roc))
 		server_jobs = servers.map(|file| server_job(file, server_name(file), server_roc))
 		# Watch before building, so a file saved while the first builds run is
 		# not lost. The folders the builds read are known once they have run.
@@ -338,6 +341,7 @@ Dev :: [].{
 			jobs,
 			roc: server_roc,
 			bundle_opt,
+			bundle_stack_size,
 			bundle_roc,
 		})
 		for child in $children.concat(watchers) {
@@ -390,8 +394,9 @@ DevState : {
 	jobs : Compile.Limit,
 	roc : List(Str),
 
-	## What a bundle's build gets: its --opt and the flags on top of its own.
+	## What a bundle's build gets: its --opt, wasm stack size, and flags on top of its own.
 	bundle_opt : Str,
+	bundle_stack_size : U64,
 	bundle_roc : List(Str),
 }
 
@@ -616,7 +621,7 @@ tell_pages! = |state| {
 job_for : DevState, Str -> Try(Compile.Job, [Gone])
 job_for = |state, name|
 	match state.bundles.find_first(|bundle| bundle.id == name) {
-		Ok(bundle) => Ok(bundle_job(bundle, state.bundle_opt, state.bundle_roc))
+		Ok(bundle) => Ok(bundle_job(bundle, state.bundle_opt, state.bundle_stack_size, state.bundle_roc))
 		Err(_) =>
 			match state.servers.find_first(|file| server_name(file) == name) {
 				Ok(file) => Ok(server_job(file, name, state.roc))
@@ -685,12 +690,12 @@ handle_result! = |result, _events, _session, _build|
 served_path : Compile.Job -> Str
 served_path = |job| job.output.replace_first(".joy/dev/staging/", ".joy/dev/")
 
-bundle_job : Project.Bundle, Str, List(Str) -> Compile.Job
-bundle_job = |bundle, opt, roc| {
+bundle_job : Project.Bundle, Str, U64, List(Str) -> Compile.Job
+bundle_job = |bundle, opt, stack_size, roc| {
 	name: bundle.id,
 	file: bundle.file,
 	output: ".joy/dev/staging/client/${bundle.id}/app.wasm",
-	args: Build.bundle_args(opt, False, roc),
+	args: Build.bundle_args(opt, False, stack_size, roc),
 	inputs: ".joy/dev/inputs/${safe_name(bundle.id)}",
 	own_warnings_fail: False,
 }
