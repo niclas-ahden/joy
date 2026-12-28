@@ -17,9 +17,9 @@ import pf.Navigation
 import pf.Sub
 
 Model : {
-	route : Try(Route.Route, [NotFound]),
+	route : Try(Route, [NotFound]),
 	count : I64,
-	quote : QuotePage.Quote,
+	quote : QuotePage,
 }
 
 Msg : [
@@ -38,7 +38,7 @@ init = |url| show_route({ route: Err(NotFound), count: 0, quote: NotRequestedYet
 
 ## Called when you navigate to another page. This is where we fetch what the
 ## new page needs: Quote needs a quote, unless we already have one.
-show_route : Model, Try(Route.Route, [NotFound]) -> (Model, List(Effect(Msg)))
+show_route : Model, Try(Route, [NotFound]) -> (Model, List(Effect(Msg)))
 show_route = |model, route| {
 	at = { ..model, route }
 	(shown, effects) =
@@ -121,7 +121,7 @@ view_page = |model|
 		Err(NotFound) => div([], [h1([], [text("Not found")]), p([], [text("There is no page here.")])])
 	}
 
-title : Try(Route.Route, [NotFound]) -> Str
+title : Try(Route, [NotFound]) -> Str
 title = |route|
 	match route {
 		Ok(found) => "${Route.label(found)} - Joy app"
@@ -130,7 +130,7 @@ title = |route|
 
 ## A link in the menu. The link to the page you're on gets `aria-current`,
 ## which the stylesheet uses to highlight it, and screen readers read out.
-link : Model, Route.Route -> Html(Msg)
+link : Model, Route -> Html(Msg)
 link = |model, route| {
 	current = if (model.route == Ok(route)) [aria("current", "page")] else []
 	a([href(Route.to_path(route))].concat(current), [text(Route.label(route))])

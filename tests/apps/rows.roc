@@ -33,8 +33,8 @@ update : Model, Msg -> (Model, List(Effect(Msg)))
 update = |model, msg|
 	match msg {
 		UserSelected(name) => ({ ..model, log: said(model, "selected ${name}") }, [])
-		UserDeleted(Plain, name) => ({ ..model, plain: model.plain.drop_if(|row| row == name), log: said(model, "deleted ${name}") }, [])
-		UserDeleted(Keyed, name) => ({ ..model, keyed: model.keyed.drop_if(|row| row == name), log: said(model, "deleted ${name}") }, [])
+		UserDeleted(Plain, name) => ({ ..model, plain: model.plain.drop_if(|shown| shown == name), log: said(model, "deleted ${name}") }, [])
+		UserDeleted(Keyed, name) => ({ ..model, keyed: model.keyed.drop_if(|shown| shown == name), log: said(model, "deleted ${name}") }, [])
 		UserFlipped => ({ ..model, flipped: !model.flipped, log: said(model, "flipped") }, [])
 		UserSaw(what) => ({ ..model, log: said(model, "saw ${what}") }, [])
 		ClockTicked => ({ ..model, ticks: model.ticks + 1 }, [])

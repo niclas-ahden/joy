@@ -476,8 +476,9 @@ react! = |state, changes| {
 	# A bundle that failed builds again on any save under client/: roc may
 	# have stopped before it read the file that was wrong.
 	in_client = paths.any(|path| path.starts_with("${state.root}/client/"))
+	current = $state
 	reached = $state.bundles.map(|bundle| bundle.id).concat($state.names).keep_if_try!(
-		|name| Ok(inputs_reach!(name, paths) or (in_client and $state.failed.any(|broken| broken.name == name) and $state.bundles.any(|bundle| bundle.id == name))),
+		|name| Ok(inputs_reach!(name, paths) or (in_client and current.failed.any(|broken| broken.name == name) and current.bundles.any(|bundle| bundle.id == name))),
 	)?
 	# The JavaScript beside a module, for the custom effects it calls, is part of
 	# runtime.js. roc reads none of it, so no build's inputs name it. Every

@@ -32,7 +32,7 @@ Msg : [
 init : Str -> (Model, List(Effect(Msg)))
 init = |url| show_route({ notebook: Notebook.start, page: NotFound }, Route.parse(url))
 
-show_route : Model, Try(Route.Route, [NotFound]) -> (Model, List(Effect(Msg)))
+show_route : Model, Try(Route, [NotFound]) -> (Model, List(Effect(Msg)))
 show_route = |model, route| {
 	(page, effects) = Page.init(route)
 	({ ..model, page }, Effect.map_all(effects, |m| PageMsg(m)).append(DOM.set_title(title(route))))
@@ -84,7 +84,7 @@ view = |model|
 		],
 	)
 
-title : Try(Route.Route, [NotFound]) -> Str
+title : Try(Route, [NotFound]) -> Str
 title = |route|
 	match route {
 		Ok(found) => "${Route.label(found)} - Joy app"
@@ -93,7 +93,7 @@ title = |route|
 
 ## A link in the menu. The link to the page you're on gets `aria-current`,
 ## which the stylesheet uses to highlight it, and screen readers read out.
-link : Model, Route.Route -> Html(Msg)
+link : Model, Route -> Html(Msg)
 link = |model, route| {
 	current = if (model.page.route() == Ok(route)) [aria("current", "page")] else []
 	a([href(Route.to_path(route))].concat(current), [text(Route.label(route))])

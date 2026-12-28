@@ -175,7 +175,8 @@ run_parts! = |names, filter, parts| {
 		$said = $said.concat(heard.split_on("\n"))
 	}
 	# A part that stopped early leaves tests without a line.
-	Ok(names.keep_if(|name| !$said.any(|line| line.starts_with("ok    ${name} ("))))
+	said = $said
+	Ok(names.keep_if(|name| !said.any(|line| line.starts_with("ok    ${name} ("))))
 }
 
 tests : List((Str, (Ctx => Try({}, [Failed(Str)]))))

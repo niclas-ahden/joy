@@ -32,9 +32,9 @@ Template :: [].{
 
 	## `ignored` is what the project keeps out of git besides ./joy's own
 	## files, as lines of its .gitignore.
-	Template : { name : Str, description : Str, files : List((Str, Str)), ignored : List(Str) }
+	Starter : { name : Str, description : Str, files : List((Str, Str)), ignored : List(Str) }
 
-	all : List(Template.Template)
+	all : List(Template.Starter)
 	all = [
 		{
 			name: "spa-minimal",

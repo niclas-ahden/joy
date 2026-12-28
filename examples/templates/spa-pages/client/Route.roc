@@ -5,10 +5,12 @@ import url.Uri
 ## `parse` turns a URL into a `Route`.
 ## `to_path` turns a `Route` back into a URL. Use it for your links, so that
 ##           URLs are only ever written in this file.
-Route := [].{
-	Route : [Home, Quote, About]
+Route := [Home, Quote, About].{
 
-	parse : Str -> Try(Route.Route, [NotFound])
+	## Lets you compare routes with `==`.
+	is_eq : _
+
+	parse : Str -> Try(Route, [NotFound])
 	parse = |url|
 		match Uri.parse(url).path().split_on("/").drop_if(|segment| segment.is_empty()) {
 			[] => Ok(Home)
@@ -17,7 +19,7 @@ Route := [].{
 			_ => Err(NotFound)
 		}
 
-	to_path : Route.Route -> Str
+	to_path : Route -> Str
 	to_path = |route|
 		match route {
 			Home => "/"
@@ -25,7 +27,7 @@ Route := [].{
 			About => "/about"
 		}
 
-	label : Route.Route -> Str
+	label : Route -> Str
 	label = |route|
 		match route {
 			Home => "Home"
@@ -33,6 +35,6 @@ Route := [].{
 			About => "About"
 		}
 
-	menu : List(Route.Route)
+	menu : List(Route)
 	menu = [Home, Quote, About]
 }

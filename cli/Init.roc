@@ -272,7 +272,7 @@ templates_url = |source|
 ## The template `--template` names, or the one the person picks. Without a
 ## terminal, with CI set or with --no-input, init never asks. `url` is where
 ## the templates can be read first.
-template! : Init.Options, Str => Try(Template.Template, _)
+template! : Init.Options, Str => Try(Template.Starter, _)
 template! = |options, url| {
 	name =
 		match Args.given(options.template) {

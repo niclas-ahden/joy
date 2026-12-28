@@ -8,16 +8,18 @@ import pf.Http
 ## The quote itself is in the app's model (see `Model` in app.roc), so it's
 ## still there when you come back to this page. This module only has how it
 ## looks, and how to read the API's response.
-Quote := [].{
+##
+## `NotRequestedYet` means we haven't fetched a quote yet, which is the case
+## until you first visit this page.
+Quote := [NotRequestedYet, Loading, Loaded(Str), Failed(Str)].{
 
-	## `NotRequestedYet` means we haven't fetched a quote yet, which is the case
-	## until you first visit this page.
-	Quote : [NotRequestedYet, Loading, Loaded(Str), Failed(Str)]
+	## Lets you compare quotes with `==`.
+	is_eq : _
 
 	url : Str
 	url = "https://ron-swanson-quotes.herokuapp.com/v2/quotes"
 
-	view : { quote : Quote.Quote, on_another : msg } -> Html(msg)
+	view : { quote : Quote, on_another : msg } -> Html(msg)
 	view = |{ quote, on_another }|
 		div(
 			[],
@@ -34,7 +36,7 @@ Quote := [].{
 
 	## The API responds with a JSON list holding a single quote, e.g.
 	## `["There is only one bad word: taxes."]`.
-	read : Try(Http.Response, [HttpErr([Timeout, NetworkError])]) -> Quote.Quote
+	read : Try(Http.Response, [HttpErr([Timeout, NetworkError])]) -> Quote
 	read = |answer|
 		match answer {
 			Ok(response) =>

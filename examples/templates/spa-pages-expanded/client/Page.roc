@@ -35,7 +35,7 @@ Page := [
 
 	## The route for the page you're on. We don't store the route in the
 	## model. We work it out from the page, so the two can never disagree.
-	route : Page -> Try(Route.Route, [NotFound])
+	route : Page -> Try(Route, [NotFound])
 	route = |page|
 		match page {
 			Notes(_) => Ok(Notes)
@@ -47,7 +47,7 @@ Page := [
 
 	## Start the page for a route. A page that needs data, like Quote, asks
 	## for it in its own `init`, so it's fetched every time you visit it.
-	init : Try(Route.Route, [NotFound]) -> (Page, List(Effect(Msg)))
+	init : Try(Route, [NotFound]) -> (Page, List(Effect(Msg)))
 	init = |to|
 		match to {
 			Ok(Notes) => (Notes(NotesPage.init), [])
