@@ -63,17 +63,32 @@ const clickOutcome = (go) => {
   check(`${budget} levels re-diff inside the budget`, clickOutcome(go), 'ok');
 }
 
-// A real overflow, scanned upwards from the budget in 100-level increments.
+// Two clicks: the first builds the tree and the second re-diffs it.
+const rediffOutcome = (go) => {
+  const result = clickOutcome(go);
+  return result === 'ok' ? clickOutcome(go) : result;
+};
+
+// A real overflow, scanned upwards from the budget in 40-level increments.
 // Starting at the budget rather than above it keeps the ceiling check
 // honest: a ceiling that has sunk to the budget reports the budget instead
-// of the step above it. The instance that overflowed is dead afterwards.
+// of the step above it.
+//
+// The re-diff is what overflows. Re-rendering an already-deep tree recurses
+// diff and diff_children in lockstep, and diff_children's frame carries a
+// scratch buffer. A first render may use no shadow stack at all per level in
+// an optimized build, so it has no ceiling to scan for. The label records
+// roughly where the ceiling sits today, which is what catches a diff frame
+// growing fat enough to shrink how deep apps can nest.
+//
+// The instance that overflowed is dead afterwards.
 {
   let outcome = 'never failed';
   let at = 0;
   let failed = null;
-  for (let depth = budget; depth <= 40000; depth += 100) {
+  for (let depth = budget; depth <= 40000; depth += 40) {
     const deep = await mountDeep(depth);
-    const result = clickOutcome(deep.go);
+    const result = rediffOutcome(deep.go);
     if (result !== 'ok') {
       outcome = result;
       at = depth;
@@ -81,8 +96,8 @@ const clickOutcome = (go) => {
       break;
     }
   }
-  check(`a real overflow traps (ceiling: depth ${at})`, outcome, 'trap');
-  check('the render ceiling clears the promised budget', at > budget, true);
+  check(`a re-diff overflow traps (ceiling: depth ${at})`, outcome, 'trap');
+  check('the re-diff ceiling clears the promised budget', at > budget, true);
   // Compared shallowly: the tree may be too deep for fakedom's serializer.
   if (failed) {
     const before = [...failed.root.children[0].children];
@@ -92,36 +107,11 @@ const clickOutcome = (go) => {
   }
 }
 
-// The diff path has its own, lower ceiling: re-rendering an already-deep
-// tree recurses diff and diff_children in lockstep, and diff_children's
-// frame carries a scratch buffer, so a diffed level costs several times a
-// rendered one. This drives past that ceiling on purpose: the first click
-// builds (cheap REPLACE path), the second re-diffs at full depth, stepped
-// in 40-level increments. The label records roughly where the ceiling sits
-// today, which is what catches a diff frame growing fat enough to shrink
-// how deep apps can nest.
-{
-  let outcome = 'never failed';
-  let at = 0;
-  for (let depth = budget; depth <= 40000; depth += 40) {
-    const { go } = await mountDeep(depth);
-    let result = clickOutcome(go);
-    if (result === 'ok') result = clickOutcome(go);
-    if (result !== 'ok') {
-      outcome = result;
-      at = depth;
-      break;
-    }
-  }
-  check(`a re-diff overflow traps (ceiling: depth ${at})`, outcome, 'trap');
-  check('the re-diff ceiling clears the promised budget', at > budget, true);
-}
-
 // Far past the budget the overflow still traps on the first frame that
 // wraps, and the app dies instead of running on corrupted memory.
 {
-  const { go } = await mountDeep(1000000);
-  check('a huge overflow still traps', clickOutcome(go), 'trap');
+  const { go } = await mountDeep(100000);
+  check('a huge overflow still traps', rediffOutcome(go), 'trap');
 }
 
 parentPort.postMessage(checks);
