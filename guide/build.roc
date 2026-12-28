@@ -9,7 +9,11 @@
 # publishes www/ at the root of the GitHub Pages site.
 app [main!] {
 	html: "https://github.com/niclas-ahden/joy-html/releases/download/0.18.0/6XAQypURmG12GNMHHZmjcXVGtctYy52mmPZoaUMWejRK.tar.zst",
-	parser: "https://github.com/lukewilliamboswell/roc-parser/releases/download/5.0.0/GWrbcSuoXstBeasuzyfMuXe99zFZFLgBhoWavjA7rteZ.tar.zst",
+	# WORKAROUND: our fork of lukewilliamboswell/roc-parser. 9.0.0 does not
+	# compile on roc 23ebd0a, which rejects functions that close over a `var`
+	# (roc-lang/roc@5ef25697). Switch back to upstream's release when a newer
+	# one than 9.0.0 passes `roc check` here.
+	parser: "https://github.com/niclas-ahden/roc-parser/releases/download/10.0.0-rc.1/GpfHcGiHxUQb44nBgBfZ6WxETDqYgvstcxWZkrAXWp39.tar.zst",
 	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.33.0/Fq5bDZLSFweKhmVmrg3pQQykCJmvqZsmijkN9fLwARv2.tar.zst",
 }
 
