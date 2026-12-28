@@ -93,11 +93,11 @@
     },
     "nixpkgs_2": {
       "locked": {
-        "lastModified": 1795234589,
-        "narHash": "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=",
+        "lastModified": 1798271609,
+        "narHash": "sha256-RyqXT19cGiIB62mtaHsO+FqelbvC+LbF0q211xQyCxY=",
         "owner": "nixos",
         "repo": "nixpkgs",
-        "rev": "2786a2a72088ecf32aea5b3ec52099e6a7cff78f",
+        "rev": "08188e72276848880a783b2a36619fe3766f3173",
         "type": "github"
       },
       "original": {
@@ -148,11 +148,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795688642,
-        "narHash": "sha256-XT8Eu1g3q9pleqZEdDD5dkuynffnCk7NMUHp1bdmHHo=",
+        "lastModified": 1798475902,
+        "narHash": "sha256-kh0en/A7SVdf2/ZqbsFvelVzWBaZG3L9XHqIYSTJFMM=",
         "owner": "niclas-ahden",
         "repo": "roc-nix",
-        "rev": "0e15d5d105611e169ad5b070ccf5e91170be4a87",
+        "rev": "57ee3c69e51af333132ce3af72b543359beb44ab",
         "type": "github"
       },
       "original": {
@@ -169,18 +169,18 @@
       },
       "locked": {
         "dir": "src",
-        "lastModified": 1795460805,
-        "narHash": "sha256-eYy8v4RcU7+yzFRZSS17on/hErx1Czv6hIZnUdPL3ZQ=",
+        "lastModified": 1798443729,
+        "narHash": "sha256-+IMfv+M8vdUU61hOmW8z8y/yiktP7l+C76GTuM9bjAA=",
         "owner": "roc-lang",
         "repo": "roc",
-        "rev": "ee835686f9eae076bee7422c26e7cf8deb20aa0e",
+        "rev": "23ebd0ab79719f589a42fc73aca69155209100a3",
         "type": "github"
       },
       "original": {
         "dir": "src",
         "owner": "roc-lang",
         "repo": "roc",
-        "rev": "ee835686f9eae076bee7422c26e7cf8deb20aa0e",
+        "rev": "23ebd0ab79719f589a42fc73aca69155209100a3",
         "type": "github"
       }
     },
