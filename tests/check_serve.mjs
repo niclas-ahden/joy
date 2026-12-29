@@ -8,8 +8,9 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { expect, optLevel } from './harness.mjs';
 
-// Pid-derived ports keep concurrent harness runs from colliding.
-const prefixPort = 8900 + (process.pid % 400);
+// Pid-derived ports keep concurrent harness runs from colliding. They stay
+// below 10080, which fetch refuses to connect to.
+const prefixPort = 8900 + (process.pid % 380);
 const pinnedPort = prefixPort + 400;
 const pagesPort = prefixPort + 800;
 
