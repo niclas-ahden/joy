@@ -163,10 +163,16 @@ jobs:
         run: ${{ steps.setup.outputs.prefix }} roc ./tests.roc --opt=${{ matrix.opt }}
 
       # What ./joy does in a real project. It does not depend on --opt, so one
-      # leg per roc is enough.
+      # leg per roc is enough. The test projects name this checkout by a
+      # relative path, so on Windows they have to be on its drive, and the
+      # runner's own temp folder is on another.
       - name: Test ./joy
         if: matrix.opt == 'speed'
-        run: ${{ steps.setup.outputs.prefix }} roc cli/tests.roc
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+          fi
+          ${{ steps.setup.outputs.prefix }} roc cli/tests.roc
 
       # What only a real browser can prove: event dispatch, <dialog>,
       # History, fetch, timers, real input. Every engine Playwright bundles:
@@ -200,7 +206,12 @@ jobs:
       # legs and from the setup action on downloaded ones.
       - name: Drive each example's and template's own suite
         if: inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu'))
-        run: ${{ steps.setup.outputs.prefix }} roc ./examples.roc --browser=all
+        # Firefox times out on a Windows runner with four tests at a time.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export ROC_SPEC_MAX_WORKERS=2
+          fi
+          ${{ steps.setup.outputs.prefix }} roc ./examples.roc --browser=all
 
   # SMALL_BUFFERS shrinks the host's outbound buffers so every render takes
   # the growth path. One leg: it only changes the Rust host, so other opt/OS
