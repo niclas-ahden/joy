@@ -206,10 +206,10 @@ jobs:
       # legs and from the setup action on downloaded ones.
       - name: Drive each example's and template's own suite
         if: inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu'))
-        # Firefox times out on a Windows runner with four tests at a time.
+        # Firefox times out on a Windows runner with two tests at a time.
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
-            export ROC_SPEC_MAX_WORKERS=2
+            export ROC_SPEC_MAX_WORKERS=1
           fi
           ${{ steps.setup.outputs.prefix }} roc ./examples.roc --browser=all
 

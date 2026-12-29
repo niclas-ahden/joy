@@ -63,13 +63,13 @@ main! = |_args| {
 }
 
 # How many tests run at once. Six Firefoxes are too many for a GitHub Windows
-# runner: tests that take 5 s alone took 25-60 s there and timed out, while
-# Chromium and WebKit kept up.
+# runner: tests that take 5 s alone took 25-60 s there and timed out, and with
+# two some still did, while Chromium and WebKit kept up with six.
 workers! : () => U16
 workers! = || {
 	firefox = (Env.var_str!("JOY_BROWSER") ?? "") == "firefox"
 	match System.target!().os() {
-		Windows(_) if firefox => 2
+		Windows(_) if firefox => 1
 		_ => 6
 	}
 }
