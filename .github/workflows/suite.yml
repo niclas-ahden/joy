@@ -162,11 +162,17 @@ jobs:
       - name: Build and test
         run: ${{ steps.setup.outputs.prefix }} roc ./tests.roc --opt=${{ matrix.opt }}
 
-      # What ./joy does in a real project. It has no Windows host yet, and it
-      # does not depend on --opt, so one leg per roc is enough.
+      # What ./joy does in a real project. It does not depend on --opt, so one
+      # leg per roc is enough. The test projects name this checkout by a
+      # relative path, so on Windows they have to be on its drive, and the
+      # runner's own temp folder is on another.
       - name: Test ./joy
-        if: ${{ !startsWith(matrix.os, 'windows') && matrix.opt == 'speed' }}
-        run: ${{ steps.setup.outputs.prefix }} roc cli/tests.roc
+        if: matrix.opt == 'speed'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+          fi
+          ${{ steps.setup.outputs.prefix }} roc cli/tests.roc
 
       # What only a real browser can prove: event dispatch, <dialog>,
       # History, fetch, timers, real input. Every engine Playwright bundles:
@@ -197,11 +203,15 @@ jobs:
       # serves its ./joy build from per-worker caddy servers and smoke tests
       # ./joy dev, the full-stack ones run the server ./joy build wrote
       # against a scratch database. Caddy comes from the devShell on pinned
-      # legs and from the setup action on downloaded ones. Not on Windows:
-      # every suite needs ./joy, which has no Windows host yet.
+      # legs and from the setup action on downloaded ones.
       - name: Drive each example's and template's own suite
-        if: ${{ !startsWith(matrix.os, 'windows') && (inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu'))) }}
-        run: ${{ steps.setup.outputs.prefix }} roc ./examples.roc --browser=all
+        if: inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu'))
+        # Firefox times out on a Windows runner with four tests at a time.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export ROC_SPEC_MAX_WORKERS=2
+          fi
+          ${{ steps.setup.outputs.prefix }} roc ./examples.roc --browser=all
 
   # SMALL_BUFFERS shrinks the host's outbound buffers so every render takes
   # the growth path. One leg: it only changes the Rust host, so other opt/OS
