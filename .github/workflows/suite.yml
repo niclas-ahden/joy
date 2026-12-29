@@ -41,10 +41,9 @@ on:
       mac-runner:
         description: >
           The runner label that a `macos-15` leg runs on. `roc-mac` is the
-          self-hosted Mac. Callers pass the MAC_RUNNER repository variable,
-          which is unset (GitHub's macos-15) unless that Mac is online. Pull
-          requests pass it only from a branch of this repository, never from
-          a fork.
+          self-hosted Mac. Callers pass what niclas-ahden/roc-workflows'
+          pick-mac answers: that Mac when it is online, never for a pull
+          request from a fork.
         type: string
         default: macos-15
       extras:

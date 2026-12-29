@@ -19,19 +19,29 @@ concurrency:
 permissions:
   contents: read
 
-# The macOS legs run on the self-hosted Mac (MAC_RUNNER) for a branch of this
-# repository, and on GitHub's macos-15 for a fork, so code from outside never
-# runs on the Mac.
-
 jobs:
+  # Our own Mac when it is online, or else GitHub's. A pull request from a
+  # fork always gets GitHub's, so code from outside never runs on ours.
+  mac:
+    name: Pick the Mac
+    runs-on: ubuntu-24.04
+    outputs:
+      mac: ${{ steps.pick.outputs.mac }}
+    steps:
+      - id: pick
+        uses: niclas-ahden/roc-workflows/pick-mac@500ed2589c58cb4018772759d6f5b72678c14058
+        with:
+          token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
   # What a PR has to pass. Speed on every system, plus the small-buffers leg
   # and the browser E2E suite in every engine on every system.
   required:
+    needs: mac
     uses: ./.github/workflows/suite.yml
     with:
       roc: '["pinned"]'
       label: Pinned
-      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       opts: '["speed"]'
       extras: true
       e2e: all
@@ -39,11 +49,12 @@ jobs:
   # Informational and not branch-protected. dev is red on open roc bugs.
   # Running it anyway means we see the day it goes green.
   advisory:
+    needs: mac
     uses: ./.github/workflows/suite.yml
     with:
       roc: '["pinned"]'
       label: Advisory
-      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       opts: '["dev", "size"]'
       e2e: all
 
@@ -72,12 +83,12 @@ jobs:
 
   # Blocking on purpose: red means Joy fails on the Roc users install.
   roc-release-speed:
-    needs: roc-release
+    needs: [mac, roc-release]
     uses: ./.github/workflows/suite.yml
     with:
       roc: '["${{ needs.roc-release.outputs.tag }}"]'
       label: Roc release
-      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       opts: '["speed"]'
       e2e: all
 
@@ -85,11 +96,11 @@ jobs:
   # browser. Informational like `advisory`: dev is red on open roc bugs, and
   # a known-red leg must not block a pull request.
   roc-release-opts:
-    needs: roc-release
+    needs: [mac, roc-release]
     uses: ./.github/workflows/suite.yml
     with:
       roc: '["${{ needs.roc-release.outputs.tag }}"]'
       label: Roc release
-      mac-runner: ${{ (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       opts: '["dev", "size"]'
       e2e: all

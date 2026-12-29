@@ -21,9 +21,24 @@ permissions:
   contents: read
 
 jobs:
+  # Our own Mac when it is online, or else GitHub's. A pull request from a
+  # fork always gets GitHub's, so code from outside never runs on ours.
+  mac:
+    name: Pick the Mac
+    runs-on: ubuntu-24.04
+    outputs:
+      mac: ${{ steps.pick.outputs.mac }}
+    steps:
+      - id: pick
+        uses: niclas-ahden/roc-workflows/pick-mac@500ed2589c58cb4018772759d6f5b72678c14058
+        with:
+          token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
   warm:
     name: Build and cache the compiler (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'macos-15' && vars.MAC_RUNNER || matrix.os }}
+    needs: mac
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os == 'macos-15' && needs.mac.outputs.mac || matrix.os }}
     strategy:
       # A cold cache on one system must not stop the other from being filled.
       fail-fast: false
@@ -83,12 +98,12 @@ jobs:
 
   # The same legs a pull request had to pass, re-run on the merge result.
   required:
-    needs: warm
+    needs: [mac, warm]
     # Warming is an optimization. A failed push just means a slower suite.
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/suite.yml
     with:
-      mac-runner: ${{ vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       roc: '["pinned"]'
       label: Pinned
       opts: '["speed"]'
@@ -98,11 +113,11 @@ jobs:
   # Informational, see tests.yml. A red leg here reddens the run but gates
   # nothing.
   advisory:
-    needs: warm
+    needs: [mac, warm]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/suite.yml
     with:
-      mac-runner: ${{ vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       roc: '["pinned"]'
       label: Advisory
       opts: '["dev", "size"]'
@@ -133,20 +148,20 @@ jobs:
           echo "the guide recommends Roc $version, tagged $tag"
 
   roc-release-speed:
-    needs: roc-release
+    needs: [mac, roc-release]
     uses: ./.github/workflows/suite.yml
     with:
-      mac-runner: ${{ vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       roc: '["${{ needs.roc-release.outputs.tag }}"]'
       label: Roc release
       opts: '["speed"]'
       e2e: all
 
   roc-release-opts:
-    needs: roc-release
+    needs: [mac, roc-release]
     uses: ./.github/workflows/suite.yml
     with:
-      mac-runner: ${{ vars.MAC_RUNNER || 'macos-15' }}
+      mac-runner: ${{ needs.mac.outputs.mac }}
       roc: '["${{ needs.roc-release.outputs.tag }}"]'
       label: Roc release
       opts: '["dev", "size"]'

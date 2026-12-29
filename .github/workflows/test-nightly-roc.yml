@@ -29,6 +29,7 @@ jobs:
     name: Resolve the latest Roc and the latest Joy release
     runs-on: ubuntu-24.04
     outputs:
+      mac: ${{ steps.mac.outputs.mac }}
       nightly: ${{ steps.versions.outputs.nightly }}
       release: ${{ steps.versions.outputs.release }}
       release_version: ${{ steps.versions.outputs.release_version }}
@@ -37,6 +38,13 @@ jobs:
       joy: ${{ steps.versions.outputs.joy }}
       bundle: ${{ steps.versions.outputs.bundle }}
     steps:
+      # Our own Mac when it is online, or else GitHub's.
+      - name: Pick the Mac
+        id: mac
+        uses: niclas-ahden/roc-workflows/pick-mac@500ed2589c58cb4018772759d6f5b72678c14058
+        with:
+          token: ${{ secrets.RUNNER_STATUS_TOKEN }}
+
       - name: Resolve versions
         id: versions
         env:
@@ -80,6 +88,7 @@ jobs:
     needs: resolve
     uses: ./.github/workflows/suite.yml
     with:
+      mac-runner: ${{ needs.resolve.outputs.mac }}
       roc: '["${{ needs.resolve.outputs.nightly }}"]'
       label: Joy ${{ needs.resolve.outputs.joy }} on ${{ needs.resolve.outputs.nightly }}
       opts: '["speed"]'
@@ -91,6 +100,7 @@ jobs:
     needs: resolve
     uses: ./.github/workflows/suite.yml
     with:
+      mac-runner: ${{ needs.resolve.outputs.mac }}
       roc: '["${{ needs.resolve.outputs.nightly }}"]'
       label: Joy ${{ needs.resolve.outputs.joy }} on ${{ needs.resolve.outputs.nightly }}
       opts: '["dev", "size"]'
@@ -105,6 +115,7 @@ jobs:
     if: needs.resolve.outputs.release != ''
     uses: ./.github/workflows/suite.yml
     with:
+      mac-runner: ${{ needs.resolve.outputs.mac }}
       roc: '["${{ needs.resolve.outputs.release }}"]'
       label: Joy ${{ needs.resolve.outputs.joy }} on Roc ${{ needs.resolve.outputs.release_version }}
       opts: '["speed"]'
@@ -133,6 +144,7 @@ jobs:
     if: needs.resolve.outputs.release != ''
     uses: ./.github/workflows/suite.yml
     with:
+      mac-runner: ${{ needs.resolve.outputs.mac }}
       roc: '["${{ needs.resolve.outputs.release }}"]'
       label: Joy ${{ needs.resolve.outputs.joy }} on Roc ${{ needs.resolve.outputs.release_version }}
       opts: '["dev", "size"]'
