@@ -127,18 +127,25 @@ jobs:
           name: ${{ inputs.bundle-artifact }}
           path: .bundle
 
+      - id: setup
+        uses: ./.ci/.github/actions/setup
+        with:
+          roc: ${{ matrix.roc }}
+          github-token: ${{ github.token }}
+          playwright: ${{ inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu')) }}
+
       # Background process, survives until the job ends. It takes a free port,
       # as jobs on one self-hosted Mac run side by side. node rather than
-      # python: every leg has node, and a Windows runner's python is not
-      # reliably `python3`.
+      # python: every leg has node once it is set up (our own Mac has none
+      # outside Nix), and a Windows runner's python is not reliably `python3`.
       - name: Serve the drafted bundle and point every app at it
         if: inputs.bundle-artifact != ''
         run: |
           set -euo pipefail
           file=$(cd .bundle && ls *.tar.zst)
-          nohup node .ci/.github/scripts/serve.mjs .bundle 0 > .bundle-server.log 2>&1 &
+          nohup ${{ steps.setup.outputs.prefix }} node .ci/.github/scripts/serve.mjs .bundle 0 > .bundle-server.log 2>&1 &
           port=
-          for _ in $(seq 50); do
+          for _ in $(seq 150); do
             port=$(sed -n 's/^port //p' .bundle-server.log)
             [ -n "$port" ] && curl -sfI "http://127.0.0.1:$port/$file" > /dev/null && break
             sleep 0.2
@@ -151,13 +158,6 @@ jobs:
           # as a release URL does. serve.mjs serves by file name, so any
           # path works.
           .ci/.github/scripts/point-at-bundle.sh "http://127.0.0.1:$port/joy/$file"
-
-      - id: setup
-        uses: ./.ci/.github/actions/setup
-        with:
-          roc: ${{ matrix.roc }}
-          github-token: ${{ github.token }}
-          playwright: ${{ inputs.e2e == 'all' || (inputs.e2e == 'linux' && startsWith(matrix.os, 'ubuntu')) }}
 
       - name: Build and test
         run: ${{ steps.setup.outputs.prefix }} roc ./tests.roc --opt=${{ matrix.opt }}
