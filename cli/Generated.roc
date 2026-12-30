@@ -22,13 +22,35 @@ Generated :: [].{
 	files : List(Project.Bundle), List((Str, Str)), List(Str), Str -> Try(List((Str, Str)), [SameTag(Str, Str), NotATag(Project.Bundle)])
 	files = |bundles, assets, public, client_url| {
 		tags = bundles.map(|bundle| bundle.tag)
+		var $first_by_tag = Dict.empty()
+		var $second_by_tag = Dict.empty()
+		for bundle in bundles {
+			match $first_by_tag.get(bundle.tag) {
+				Err(_) => {
+					$first_by_tag = $first_by_tag.insert(bundle.tag, bundle.id)
+				}
+				Ok(first_id) =>
+					if first_id != bundle.id {
+						match $second_by_tag.get(bundle.tag) {
+							Err(_) => {
+								$second_by_tag = $second_by_tag.insert(bundle.tag, bundle.id)
+							}
+							Ok(_) => {}
+						}
+					}
+			}
+		}
 		for bundle in bundles {
 			if !Project.valid_tag(bundle.tag) {
 				return Err(NotATag(bundle))
 			}
-			match bundles.find_first(|other| other.tag == bundle.tag and other.id != bundle.id) {
-				Ok(other) => return Err(SameTag(bundle.id, other.id))
-				Err(_) => {}
+			match $first_by_tag.get(bundle.tag) {
+				Ok(first_id) if first_id != bundle.id => return Err(SameTag(bundle.id, first_id))
+				_ =>
+					match $second_by_tag.get(bundle.tag) {
+						Ok(second_id) => return Err(SameTag(bundle.id, second_id))
+						Err(_) => {}
+					}
 			}
 		}
 		Ok([
@@ -85,7 +107,18 @@ main_source =
 
 ## A Roc string literal of `text`.
 quoted : Str -> Str
-quoted = |text| "\"${text.replace_each("\\", "\\\\").replace_each("\"", "\\\"").replace_each("$", "\\$")}\""
+quoted = |text| {
+	bytes = Str.to_utf8(text)
+	var $out = List.with_capacity(bytes.len() + 2).append(34)
+	for byte in bytes {
+		# Escape backslash (92), double quote (34), and dollar sign (36).
+		if byte == 92 or byte == 34 or byte == 36 {
+			$out = $out.append(92)
+		}
+		$out = $out.append(byte)
+	}
+	Str.from_utf8_lossy($out.append(34))
+}
 
 bundle_source : List(Project.Bundle), List(Str) -> Str
 bundle_source = |bundles, tags| {
