@@ -93,37 +93,41 @@ Wire := [].{
 	## ```
 	Writer :: List(U8).{
 		u8 : Wire.Writer, U8 -> Wire.Writer
-		u8 = |w, n| put(w, tag_u8, [n])
+		u8 = |Writer.(list), n| Writer.(list.append(tag_u8).append(n))
 
 		bool : Wire.Writer, Bool -> Wire.Writer
-		bool = |w, b| put(w, tag_bool, [if (b) 1 else 0])
+		bool = |Writer.(list), b| Writer.(list.append(tag_bool).append(if (b) 1 else 0))
 
 		u16 : Wire.Writer, U16 -> Wire.Writer
-		u16 = |w, n| put(w, tag_u16, le(n.to_u64(), 2))
+		u16 = |w, n| put_le(w, tag_u16, n.to_u64(), 2)
 
 		u32 : Wire.Writer, U32 -> Wire.Writer
-		u32 = |w, n| put(w, tag_u32, le(n.to_u64(), 4))
+		u32 = |w, n| put_le(w, tag_u32, n.to_u64(), 4)
 
 		u64 : Wire.Writer, U64 -> Wire.Writer
-		u64 = |w, n| put(w, tag_u64, le(n, 8))
+		u64 = |w, n| put_le(w, tag_u64, n, 8)
 
 		i64 : Wire.Writer, I64 -> Wire.Writer
-		i64 = |w, n| put(w, tag_i64, le(n.to_u64_wrap(), 8))
+		i64 = |w, n| put_le(w, tag_i64, n.to_u64_wrap(), 8)
 
 		f64 : Wire.Writer, F64 -> Wire.Writer
-		f64 = |w, n| put(w, tag_f64, le(F64.to_bits(n), 8))
+		f64 = |w, n| put_le(w, tag_f64, F64.to_bits(n), 8)
 
 		bytes : Wire.Writer, List(U8) -> Wire.Writer
-		bytes = |w, b| put(w, tag_bytes, le(b.len(), 4).concat(b))
+		bytes = |w, b| put_bytes(w, tag_bytes, b)
 
 		str : Wire.Writer, Str -> Wire.Writer
-		str = |w, s| {
-			b = s.to_utf8()
-			put(w, tag_str, le(b.len(), 4).concat(b))
-		}
+		str = |w, s| put_bytes(w, tag_str, s.to_utf8())
 
 		u16s : Wire.Writer, List(U16) -> Wire.Writer
-		u16s = |w, list| put(w, tag_u16s, le(list.len(), 4).concat(list.map(|n| le(n.to_u64(), 2)).join()))
+		u16s = |Writer.(list), items| {
+			var $out = append_le(list.reserve(1 + 4 + items.len() * 2).append(tag_u16s), items.len(), 4)
+			for n in items {
+				v = n.to_u64()
+				$out = $out.append(v.to_u8_wrap()).append(v.shr_zf_wrap(8).to_u8_wrap())
+			}
+			Writer.($out)
+		}
 
 		## The bytes written, to hand to [Effect.call], [Effect.send] or [Sub.listen].
 		done : Wire.Writer -> List(U8)
@@ -193,7 +197,7 @@ Wire := [].{
 		u16s : Wire.Reader -> Try((List(U16), Wire.Reader), Wire.Problem)
 		u16s = |r| {
 			(count, after_count) = number(tagged(r, tag_u16s)?, 4)?
-			read_u16s(after_count, count, List.with_capacity(count))
+			read_u16s(after_count, count)
 		}
 
 		## What is left unread, as raw bytes. This is for bytes that were not written
@@ -249,13 +253,29 @@ kind = |tag|
 		_ => "no value a writer wrote"
 	}
 
-## A value's tag and bytes at the end of what is written.
-put : Wire.Writer, U8, List(U8) -> Wire.Writer
-put = |Writer.(list), tag, bytes| Writer.(list.append(tag).concat(bytes))
+## Append `n` little-endian bytes of `value` to `list`.
+append_le : List(U8), U64, U64 -> List(U8)
+append_le = |list, value, n| {
+	var $out = list
+	var $i = 0
+	while $i < n {
+		$out = $out.append(value.shr_zf_wrap(($i * 8).to_u8_wrap()).to_u8_wrap())
+		$i = $i + 1
+	}
+	$out
+}
 
-## `n` little-endian bytes of `value`.
-le : U64, U64 -> List(U8)
-le = |value, n| List.repeat({}, n).map_with_index(|_, i| value.shr_zf_wrap((i * 8).to_u8_wrap()).to_u8_wrap())
+## A value's tag and `n` little-endian bytes at the end of what is written.
+put_le : Wire.Writer, U8, U64, U64 -> Wire.Writer
+put_le = |Writer.(list), tag, value, n|
+	Writer.(append_le(list.append(tag), value, n))
+
+## A value's tag, `U32` length, and raw bytes at the end of what is written.
+put_bytes : Wire.Writer, U8, List(U8) -> Wire.Writer
+put_bytes = |Writer.(list), tag, b| {
+	base = if list.is_empty() { list.reserve(1 + 4 + b.len()) } else { list }
+	Writer.(append_le(base.append(tag), b.len(), 4).concat(b))
+}
 
 ## Past the tag of the next value, which has to be `wanted`.
 tagged : Wire.Reader, U8 -> Try(Wire.Reader, Wire.Problem)
@@ -277,8 +297,14 @@ number = |Reader.({ bytes, at, read }), n|
 	if at + n > bytes.len() {
 		Err(WireEnded)
 	} else {
-		value = bytes.sublist({ start: at, len: n }).map_with_index(|b, i| b.to_u64().shl_wrap((i * 8).to_u8_wrap())).fold(0, |acc, part| acc.bitwise_or(part))
-		Ok((value, Reader.({ bytes, at: at + n, read })))
+		var $value = 0.U64
+		var $i = 0
+		while $i < n {
+			b = bytes.get(at + $i) ?? 0
+			$value = $value.bitwise_or(b.to_u64().shl_wrap(($i * 8).to_u8_wrap()))
+			$i = $i + 1
+		}
+		Ok(($value, Reader.({ bytes, at: at + n, read })))
 	}
 
 ## The bytes at the reader's position that a `U32` length is in front of.
@@ -292,14 +318,24 @@ sized = |r| {
 	}
 }
 
-read_u16s : Wire.Reader, U64, List(U16) -> Try((List(U16), Wire.Reader), Wire.Problem)
-read_u16s = |r, left, acc|
-	if left == 0 {
-		Ok((acc, r))
+read_u16s : Wire.Reader, U64 -> Try((List(U16), Wire.Reader), Wire.Problem)
+read_u16s = |Reader.({ bytes, at, read }), count| {
+	need = count * 2
+	if at + need > bytes.len() {
+		Err(WireEnded)
 	} else {
-		(n, next) = number(r, 2)?
-		read_u16s(next, left - 1, acc.append(n.to_u16_wrap()))
+		var $out = List.with_capacity(count)
+		var $i = 0
+		while $i < count {
+			pos = at + $i * 2
+			lo = (bytes.get(pos) ?? 0).to_u64()
+			hi = (bytes.get(pos + 1) ?? 0).to_u64()
+			$out = $out.append(lo.bitwise_or(hi.shl_wrap(8)).to_u16_wrap())
+			$i = $i + 1
+		}
+		Ok(($out, Reader.({ bytes, at: at + need, read })))
 	}
+}
 
 # A tag, then the value.
 expect Wire.writer({}).u32(258).str("hej").done() == [3, 2, 1, 0, 0, 9, 3, 0, 0, 0, 104, 101, 106]
