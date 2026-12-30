@@ -129,19 +129,11 @@ Compile :: [].{
 
 	## The summary line's counts, the last one in the log.
 	summary : Str -> [Some({ errors : U64, warnings : U64 }), None]
-	summary = |log|
-		match strip_ansi(log).split_on("\n").keep_oks(counts_of).last() {
-			Ok(counts) => Some(counts)
-			Err(_) => None
-		}
+	summary = |log| summary_plain(strip_ansi(log))
 
 	## The files of the warnings a log reports, as roc names them.
 	warning_files : Str -> List(Str)
-	warning_files = |log|
-		strip_ansi(log)
-			.split_on("\n")
-			.keep_if(|line| line.starts_with("── ●") or line.starts_with("-- ●"))
-			.keep_oks(location_file)
+	warning_files = |log| warning_files_plain(strip_ansi(log))
 
 	## Whether roc names a file of this project: a path inside it, not one
 	## that leads out of it or into roc's package cache.
@@ -153,89 +145,148 @@ Compile :: [].{
 	## effect that is not a string literal. `header` is the text of `file`,
 	## the app that was built, which says where its packages are.
 	hints : Str, Str, Str -> Str
-	hints = |log, header, file| {
-		plain = strip_ansi(log).replace_each("\n", " ")
-		unlisted =
-			match plain.split_first("The package import `") {
-				Ok({ after, .. }) =>
-					match (after.split_first("`"), plain.contains("does not name a public module")) {
-						(Ok({ before, .. }), True) =>
-							match before.split_first(".") {
-								Ok({ before: shorthand, after: wanted }) => {
-									folder =
-										match file.split_last("/") {
-											Ok(parts) => "${parts.before}/"
-											Err(_) => ""
-										}
-									list =
-										match header.split_first("${shorthand}: \"") {
-											Ok(parts) => "${folder}${parts.after.split_on("\"").first() ?? "its main.roc"}"
-											Err(_) => "the package's main.roc"
-										}
-									[
-										"Hint from ./joy: ${wanted} is not in the list of the modules of the package ${shorthand}.",
-										"Add it to the list at the top of ${list}:",
-										"",
-										"    package [..., ${wanted}] {",
-									]
-								}
-								Err(_) => []
-							}
-						_ => []
-					}
-				Err(_) => []
-			}
-		ids =
-			if plain.contains("Effect.Id") or plain.contains("Sub.Id") {
-				[
-					"Hint from ./joy: Effect.Id and Sub.Id are the ids of effects. An id is written",
-					"as a string, \"my_app/share_link\", right where it is used or as a value with",
-					"one of those types. One put together while the app runs cannot be an id,",
-					"as a build reads the ids an app uses out of what roc compiled.",
-				]
-			} else {
-				[]
-			}
-		found = if (unlisted.is_empty() or ids.is_empty()) unlisted.concat(ids) else unlisted.concat([""]).concat(ids)
-		if (found.is_empty()) "" else "\n${Str.join_with(found, "\n")}\n"
+	hints = |log, header, file| hints_plain(strip_ansi(log), header, file)
+}
+
+summary_plain : Str -> [Some({ errors : U64, warnings : U64 }), None]
+summary_plain = |plain| {
+	lines = plain.split_on("\n")
+	var $i = lines.len()
+	while $i > 0 {
+		$i = $i - 1
+		match lines.get($i) {
+			Ok(line) =>
+				match counts_of(line) {
+					Ok(counts) => return Some(counts)
+					Err(_) => {}
+				}
+			Err(_) => {}
+		}
 	}
+	None
+}
+
+warning_files_plain : Str -> List(Str)
+warning_files_plain = |plain|
+	plain
+		.split_on("\n")
+		.keep_oks(
+			|line|
+				if line.starts_with("── ●") or line.starts_with("-- ●") {
+					location_file(line)
+				} else {
+					Err(NoLocation)
+				},
+		)
+
+hints_plain : Str, Str, Str -> Str
+hints_plain = |stripped, header, file| {
+	plain = stripped.replace_each("\n", " ")
+	unlisted =
+		match plain.split_first("The package import `") {
+			Ok({ after, .. }) =>
+				match (after.split_first("`"), plain.contains("does not name a public module")) {
+					(Ok({ before, .. }), True) =>
+						match before.split_first(".") {
+							Ok({ before: shorthand, after: wanted }) => {
+								folder =
+									match file.split_last("/") {
+										Ok(parts) => "${parts.before}/"
+										Err(_) => ""
+									}
+								list =
+									match header.split_first("${shorthand}: \"") {
+										Ok(parts) => {
+											target =
+												match parts.after.split_first("\"") {
+													Ok({ before: path, .. }) => path
+													Err(_) => parts.after
+												}
+											"${folder}${target}"
+										}
+										Err(_) => "the package's main.roc"
+									}
+								[
+									"Hint from ./joy: ${wanted} is not in the list of the modules of the package ${shorthand}.",
+									"Add it to the list at the top of ${list}:",
+									"",
+									"    package [..., ${wanted}] {",
+								]
+							}
+							Err(_) => []
+						}
+					_ => []
+				}
+			Err(_) => []
+		}
+	ids =
+		if plain.contains("Effect.Id") or plain.contains("Sub.Id") {
+			[
+				"Hint from ./joy: Effect.Id and Sub.Id are the ids of effects. An id is written",
+				"as a string, \"my_app/share_link\", right where it is used or as a value with",
+				"one of those types. One put together while the app runs cannot be an id,",
+				"as a build reads the ids an app uses out of what roc compiled.",
+			]
+		} else {
+			[]
+		}
+	found = if (unlisted.is_empty() or ids.is_empty()) unlisted.concat(ids) else unlisted.concat([""]).concat(ids)
+	if (found.is_empty()) "" else "\n${Str.join_with(found, "\n")}\n"
 }
 
 finish! : Compile.Job, Str => Compile.Result
 finish! = |job, log| {
 	exists = Path.utf8(job.output).is_file!() ?? False
-	warnings = Compile.warning_files(log)
+	plain = strip_ansi(log)
+	warnings = warning_files_plain(plain)
 	clean =
-		match Compile.summary(log) {
+		match summary_plain(plain) {
 			Some({ errors, .. }) => errors == 0
 			None => False
 		}
-	own_warnings = warnings.keep_if(Compile.is_own)
-	outcome = if (clean and exists and !(job.own_warnings_fail and !own_warnings.is_empty())) Built else Failed
+	has_own_warning =
+		match warnings.find_first(Compile.is_own) {
+			Ok(_) => True
+			Err(_) => False
+		}
+	outcome = if (clean and exists and !(job.own_warnings_fail and has_own_warning)) Built else Failed
 	if outcome == Failed {
 		# Only a clean build may leave its output behind.
 		_ = Path.utf8(job.output).delete!()
 		{}
 	}
-	{ job, outcome, log: if (outcome == Failed) Str.concat(log, Compile.hints(log, Path.utf8(job.file).read_utf8!() ?? "", job.file)) else log, warnings }
+	{ job, outcome, log: if (outcome == Failed) Str.concat(log, hints_plain(plain, Path.utf8(job.file).read_utf8!() ?? "", job.file)) else log, warnings }
 }
 
 ## `N error(s) and M warning(s)` anywhere in a line.
 counts_of : Str -> Try({ errors : U64, warnings : U64 }, [NoCounts])
-counts_of = |line| find_counts(line.split_on(" ").drop_if(|word| word.is_empty()))
+counts_of = |line|
+	if !line.contains("warning") or !line.contains("error") {
+		Err(NoCounts)
+	} else {
+		find_counts(line.split_on(" ").drop_if(|word| word.is_empty()))
+	}
 
 find_counts : List(Str) -> Try({ errors : U64, warnings : U64 }, [NoCounts])
-find_counts = |words|
-	match words {
-		[errors, error_word, "and", warnings, warning_word, ..] if (error_word == "error" or error_word == "errors") and (warning_word.starts_with("warning")) =>
-			match (U64.from_str(errors), U64.from_str(warnings)) {
+find_counts = |words| {
+	len = words.len()
+	var $i = 0
+	while $i + 4 < len {
+		error_word = words.get($i + 1) ?? ""
+		conj = words.get($i + 2) ?? ""
+		warning_word = words.get($i + 3 + 1) ?? ""
+		if conj == "and" and (error_word == "error" or error_word == "errors") and warning_word.starts_with("warning") {
+			errors = words.get($i) ?? ""
+			warnings = words.get($i + 3) ?? ""
+			return match (U64.from_str(errors), U64.from_str(warnings)) {
 				(Ok(e), Ok(w)) => Ok({ errors: e, warnings: w })
 				_ => Err(NoCounts)
 			}
-
-		[_, .. as rest] => find_counts(rest)
-		[] => Err(NoCounts)
+		}
+		$i = $i + 1
 	}
+	Err(NoCounts)
+}
 
 ## The file of a report heading that ends in `path:line:col`.
 location_file : Str -> Try(Str, [NoLocation])
@@ -253,22 +304,37 @@ location_file = |line|
 strip_ansi : Str -> Str
 strip_ansi = |text|
 	if text.contains("\u(1b)[") {
-		Str.from_utf8_lossy(strip_ansi_bytes(Str.to_utf8(text), [], Plain))
+		Str.from_utf8_lossy(strip_ansi_bytes(Str.to_utf8(text)))
 	} else {
 		text
 	}
 
-strip_ansi_bytes : List(U8), List(U8), [Plain, Escape, Sequence] -> List(U8)
-strip_ansi_bytes = |bytes, kept, mode|
-	match bytes {
-		[] => kept
-		[byte, .. as rest] =>
-			match mode {
-				Plain => if (byte == 0x1b) strip_ansi_bytes(rest, kept, Escape) else strip_ansi_bytes(rest, kept.append(byte), Plain)
-				Escape => if (byte == '[') strip_ansi_bytes(rest, kept, Sequence) else strip_ansi_bytes(rest, kept, Plain)
-				Sequence => if (byte >= 0x40 and byte <= 0x7e) strip_ansi_bytes(rest, kept, Plain) else strip_ansi_bytes(rest, kept, Sequence)
+strip_ansi_bytes : List(U8) -> List(U8)
+strip_ansi_bytes = |bytes| {
+	var $kept = List.with_capacity(bytes.len())
+	var $mode = Plain
+	var $i = 0
+	while $i < bytes.len() {
+		byte = bytes.get($i) ?? 0
+		match $mode {
+			Plain =>
+				if byte == 0x1b {
+					$mode = Escape
+				} else {
+					$kept = $kept.append(byte)
+				}
+			Escape => {
+				$mode = if (byte == '[') Sequence else Plain
 			}
+			Sequence =>
+				if byte >= 0x40 and byte <= 0x7e {
+					$mode = Plain
+				}
+		}
+		$i = $i + 1
 	}
+	$kept
+}
 
 expect Compile.has_room(All, 1000)
 expect Compile.has_room(AtMost(2), 1)
