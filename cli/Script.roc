@@ -57,19 +57,22 @@ Script :: [].{
 				$i = $i + 1
 				$before = Value
 			} else if is_word(byte) {
-				end = word_end(bytes, $i)
-				word = text_of(bytes, $i, end)
-				match if ($before == Dot) Err(NoName) else named_by(bytes, word, end) {
-					Ok(start) => {
-						quote = bytes.get(start) ?? 0
-						name_end = string_end(bytes, start + 1, quote)
-						$found = $found.append(text_of(bytes, start + 1, name_end))
-						$i = name_end + 1
-						$before = Value
-					}
-					Err(_) => {
-						$i = end
-						$before = if ($before != Dot and before_regex.contains(word)) Operator else Value
+				word_start = $i
+				end = word_end(bytes, word_start + 1)
+				if $before == Dot {
+					$i = end
+					$before = Value
+				} else {
+					match named_by(bytes, word_start, end) {
+						Ok(name) => {
+							$found = $found.append(text_of(bytes, name.start, name.end))
+							$i = name.end + 1
+							$before = Value
+						}
+						Err(_) => {
+							$i = end
+							$before = if (is_before_regex(bytes, word_start, end)) Operator else Value
+						}
 					}
 				}
 			} else if is_space(byte) {
@@ -93,24 +96,139 @@ Script :: [].{
 ## full parser. That can miss an import or find one in text, so this scan only
 ## ever warns.
 
-## Words a `/` after them starts a regular expression instead of dividing.
-before_regex : List(Str)
-before_regex = ["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]
+## Whether `bytes[start..end]` is a word a `/` after starts a regular
+## expression instead of dividing.
+is_before_regex : List(U8), U64, U64 -> Bool
+is_before_regex = |bytes, start, end|
+	match end - start {
+		2 => {
+			b0 = bytes.get(start) ?? 0
+			b1 = bytes.get(start + 1) ?? 0
+			(b0 == 'i' and b1 == 'n')
+				or (b0 == 'o' and b1 == 'f')
+				or (b0 == 'd' and b1 == 'o')
+		}
+		3 =>
+			bytes.get(start) == Ok('n')
+				and bytes.get(start + 1) == Ok('e')
+				and bytes.get(start + 2) == Ok('w')
+		4 => {
+			b0 = bytes.get(start) ?? 0
+			if b0 == 'v' {
+				bytes.get(start + 1) == Ok('o')
+					and bytes.get(start + 2) == Ok('i')
+					and bytes.get(start + 3) == Ok('d')
+			} else if b0 == 'c' {
+				bytes.get(start + 1) == Ok('a')
+					and bytes.get(start + 2) == Ok('s')
+					and bytes.get(start + 3) == Ok('e')
+			} else if b0 == 'e' {
+				bytes.get(start + 1) == Ok('l')
+					and bytes.get(start + 2) == Ok('s')
+					and bytes.get(start + 3) == Ok('e')
+			} else {
+				False
+			}
+		}
+		5 => {
+			b0 = bytes.get(start) ?? 0
+			if b0 == 't' {
+				bytes.get(start + 1) == Ok('h')
+					and bytes.get(start + 2) == Ok('r')
+					and bytes.get(start + 3) == Ok('o')
+					and bytes.get(start + 4) == Ok('w')
+			} else if b0 == 'y' {
+				bytes.get(start + 1) == Ok('i')
+					and bytes.get(start + 2) == Ok('e')
+					and bytes.get(start + 3) == Ok('l')
+					and bytes.get(start + 4) == Ok('d')
+			} else if b0 == 'a' {
+				bytes.get(start + 1) == Ok('w')
+					and bytes.get(start + 2) == Ok('a')
+					and bytes.get(start + 3) == Ok('i')
+					and bytes.get(start + 4) == Ok('t')
+			} else {
+				False
+			}
+		}
+		6 => {
+			b0 = bytes.get(start) ?? 0
+			if b0 == 'r' {
+				bytes.get(start + 1) == Ok('e')
+					and bytes.get(start + 2) == Ok('t')
+					and bytes.get(start + 3) == Ok('u')
+					and bytes.get(start + 4) == Ok('r')
+					and bytes.get(start + 5) == Ok('n')
+			} else if b0 == 't' {
+				bytes.get(start + 1) == Ok('y')
+					and bytes.get(start + 2) == Ok('p')
+					and bytes.get(start + 3) == Ok('e')
+					and bytes.get(start + 4) == Ok('o')
+					and bytes.get(start + 5) == Ok('f')
+			} else if b0 == 'd' {
+				bytes.get(start + 1) == Ok('e')
+					and bytes.get(start + 2) == Ok('l')
+					and bytes.get(start + 3) == Ok('e')
+					and bytes.get(start + 4) == Ok('t')
+					and bytes.get(start + 5) == Ok('e')
+			} else {
+				False
+			}
+		}
+		10 =>
+			bytes.get(start) == Ok('i')
+				and bytes.get(start + 1) == Ok('n')
+				and bytes.get(start + 2) == Ok('s')
+				and bytes.get(start + 3) == Ok('t')
+				and bytes.get(start + 4) == Ok('a')
+				and bytes.get(start + 5) == Ok('n')
+				and bytes.get(start + 6) == Ok('c')
+				and bytes.get(start + 7) == Ok('e')
+				and bytes.get(start + 8) == Ok('o')
+				and bytes.get(start + 9) == Ok('f')
+		_ => False
+	}
 
-## Where the string `word` imports starts, at its opening quote.
-named_by : List(U8), Str, U64 -> Try(U64, [NoName])
-named_by = |bytes, word, end| {
-	if word != "import" and word != "from" {
+is_import_word : List(U8), U64, U64 -> Bool
+is_import_word = |bytes, start, end|
+	end - start == 6
+		and bytes.get(start) == Ok('i')
+		and bytes.get(start + 1) == Ok('m')
+		and bytes.get(start + 2) == Ok('p')
+		and bytes.get(start + 3) == Ok('o')
+		and bytes.get(start + 4) == Ok('r')
+		and bytes.get(start + 5) == Ok('t')
+
+is_from_word : List(U8), U64, U64 -> Bool
+is_from_word = |bytes, start, end|
+	end - start == 4
+		and bytes.get(start) == Ok('f')
+		and bytes.get(start + 1) == Ok('r')
+		and bytes.get(start + 2) == Ok('o')
+		and bytes.get(start + 3) == Ok('m')
+
+## The byte range of the string content `bytes[word_start..word_end_idx]`
+## imports, excluding its opening and closing quotes.
+named_by : List(U8), U64, U64 -> Try({ start : U64, end : U64 }, [NoName])
+named_by = |bytes, word_start, word_end_idx| {
+	is_import = is_import_word(bytes, word_start, word_end_idx)
+	is_from = !is_import and is_from_word(bytes, word_start, word_end_idx)
+	if !is_import and !is_from {
 		return Err(NoName)
 	}
-	after_word = skip_quiet(bytes, end)
-	called = word == "import" and bytes.get(after_word) == Ok('(')
+	after_word = skip_quiet(bytes, word_end_idx)
+	called = is_import and bytes.get(after_word) == Ok('(')
 	start = if (called) skip_quiet(bytes, after_word + 1) else after_word
 	quote = bytes.get(start) ?? 0
 	if quote == '"' or quote == '\'' {
-		Ok(start)
-	} else if called and quote == '`' and bytes.get(template_end(bytes, start + 1)) == Ok('`') {
-		Ok(start)
+		Ok({ start: start + 1, end: string_end(bytes, start + 1, quote) })
+	} else if called and quote == '`' {
+		end = template_end(bytes, start + 1)
+		if bytes.get(end) == Ok('`') {
+			Ok({ start: start + 1, end })
+		} else {
+			Err(NoName)
+		}
 	} else {
 		Err(NoName)
 	}
