@@ -60,34 +60,58 @@ Reference :: [].{
 	## name, or to none of `kept` either. An absolute path can be a server's
 	## route, so it is left alone.
 	broken : List(Str), Str, Str, { kept : List(Str), hashed : List(Str) } -> List((Str, [Hashed, Missing]))
-	broken = |names, file, client_url, { kept, hashed }|
+	broken = |names, file, client_url, { kept, hashed }| {
+		kept_set = Set.from_list(kept)
+		hashed_set = Set.from_list(hashed)
 		names.keep_oks(
 			|name| {
 				if name.starts_with("/") {
 					return Err(Fine)
 				}
 				target = Reference.resolve(file, name, client_url) ? |_| Fine
-				if kept.contains(target) {
+				if kept_set.contains(target) {
 					Err(Fine)
-				} else if hashed.contains(target) {
+				} else if hashed_set.contains(target) {
 					Ok((name, Hashed))
 				} else {
 					Ok((name, Missing))
 				}
 			},
 		)
+	}
 
 	## `bytes` with each edit's range replaced by its text. The edits are in
 	## order and do not overlap, and an empty range inserts.
 	apply : List(U8), List(Reference.Edit) -> Str
 	apply = |bytes, edits| {
-		var $out = []
+		var $total = 0
 		var $from = 0
 		for edit in edits {
-			$out = $out.concat(bytes.sublist({ start: $from, len: edit.start - $from })).concat(Str.to_utf8(edit.text))
+			$total = $total + (edit.start - $from) + edit.text.count_utf8_bytes()
 			$from = edit.end
 		}
-		Str.from_utf8($out.concat(bytes.drop_first($from))) ?? ""
+		if $from < bytes.len() {
+			$total = $total + (bytes.len() - $from)
+		}
+		var $out = List.with_capacity($total)
+		var $pos = 0
+		for edit in edits {
+			var $i = $pos
+			while $i < edit.start {
+				$out = $out.append(bytes.get($i) ?? 0)
+				$i = $i + 1
+			}
+			for byte in Str.to_utf8(edit.text) {
+				$out = $out.append(byte)
+			}
+			$pos = edit.end
+		}
+		var $i = $pos
+		while $i < bytes.len() {
+			$out = $out.append(bytes.get($i) ?? 0)
+			$i = $i + 1
+		}
+		Str.from_utf8($out) ?? ""
 	}
 
 	Edit : { start : U64, end : U64, text : Str }
