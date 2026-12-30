@@ -23,38 +23,47 @@ HtmlPage :: [].{
 		bytes = Str.to_utf8(html)
 		tags = start_tags(bytes, Str.to_utf8(html.with_ascii_lowercased()))
 		beside = loader_folder(bytes, tags, page, client_url) ?? Str.repeat("../", page.split_on("/").len() - 1)
-		rename = |raw| renamed_path(raw, page, client_url, renames)
+		has_renames = !renames.is_empty()
+		renames_dict = first_wins_dict(renames)
+		wasms_dict = first_wins_dict(wasms)
 		var $edits = []
 		for tag in tags {
 			for attribute in tag.attributes {
-				raw = text_of(bytes, attribute.value)
 				match kind_of(tag, attribute.name, bytes) {
 					OnePath =>
-						match rename(raw) {
-							Ok(new) => {
+						if has_renames {
+							raw = text_of(bytes, attribute.value)
+							match renamed_path(raw, page, client_url, renames_dict) {
+								Ok(new) => {
+									$edits = $edits.append({ start: attribute.value.start, end: attribute.value.end, text: new })
+								}
+								Err(_) => {}
+							}
+						}
+
+					Candidates =>
+						if has_renames {
+							raw = text_of(bytes, attribute.value)
+							new = candidates_with(raw, |path| renamed_path(path, page, client_url, renames_dict))
+							if new != raw {
 								$edits = $edits.append({ start: attribute.value.start, end: attribute.value.end, text: new })
 							}
-							Err(_) => {}
 						}
 
-					Candidates => {
-						new = candidates_with(raw, rename)
-						if new != raw {
-							$edits = $edits.append({ start: attribute.value.start, end: attribute.value.end, text: new })
+					Css =>
+						if has_renames {
+							raw = text_of(bytes, attribute.value)
+							new = Stylesheet.rewrite_with(raw, page, client_url, renames_dict)
+							if new != raw {
+								$edits = $edits.append({ start: attribute.value.start, end: attribute.value.end, text: new })
+							}
 						}
-					}
-
-					Css => {
-						new = Stylesheet.rewrite(raw, page, client_url, renames)
-						if new != raw {
-							$edits = $edits.append({ start: attribute.value.start, end: attribute.value.end, text: new })
-						}
-					}
 
 					Root =>
 						if !tag.attributes.any(|other| other.name == "data-joy-wasm") {
-							match wasms.find_first(|(bundle, _)| bundle == raw) {
-								Ok((_, wasm)) => {
+							raw = text_of(bytes, attribute.value)
+							match wasms_dict.get(raw) {
+								Ok(wasm) => {
 									$edits = $edits.append({ start: attribute.end, end: attribute.end, text: " data-joy-wasm=\"${beside}${wasm}\"" })
 								}
 								Err(_) => {}
@@ -64,15 +73,19 @@ HtmlPage :: [].{
 					Other => {}
 				}
 			}
-			if tag.name == "style" {
+			if has_renames and tag.name == "style" {
 				css = text_of(bytes, tag.body)
-				new = Stylesheet.rewrite(css, page, client_url, renames)
+				new = Stylesheet.rewrite_with(css, page, client_url, renames_dict)
 				if new != css {
 					$edits = $edits.append({ start: tag.body.start, end: tag.body.end, text: new })
 				}
 			}
 		}
-		Reference.apply(bytes, $edits)
+		if $edits.is_empty() {
+			html
+		} else {
+			Reference.apply(bytes, $edits)
+		}
 	}
 
 	## The paths in `html` that lead to a file in `renames` and that [rewrite]
@@ -80,29 +93,81 @@ HtmlPage :: [].{
 	## does not know, or in a string of a script.
 	unrewritten : Str, Str, Str, List((Str, Str)) -> List(Str)
 	unrewritten = |html, page, client_url, renames| {
+		if renames.is_empty() {
+			return []
+		}
 		bytes = Str.to_utf8(html)
 		tags = start_tags(bytes, Str.to_utf8(html.with_ascii_lowercased()))
-		renamed = |raw| renamed_path(raw, page, client_url, renames).is_ok()
+		renames_dict = first_wins_dict(renames)
 		var $found = []
 		for tag in tags {
 			for attribute in tag.attributes {
-				raw = text_of(bytes, attribute.value)
-				if kind_of(tag, attribute.name, bytes) == Other and !attribute.name.starts_with("data-joy-") and renamed(raw) {
-					$found = $found.append(raw)
+				if kind_of(tag, attribute.name, bytes) == Other and !attribute.name.starts_with("data-joy-") {
+					raw = text_of(bytes, attribute.value)
+					if is_renamed_path(raw, page, client_url, renames_dict) {
+						$found = $found.append(raw)
+					}
 				}
 			}
 			if tag.name == "script" {
-				$found = $found.concat(strings_in(bytes, tag.body).keep_if(renamed))
+				for value in strings_in(bytes, tag.body) {
+					if is_renamed_path(value, page, client_url, renames_dict) {
+						$found = $found.append(value)
+					}
+				}
 			}
 		}
 		$found
 	}
 }
 
+first_wins_dict : List((Str, Str)) -> Dict(Str, Str)
+first_wins_dict = |pairs| {
+	var $dict = Dict.empty()
+	var $i = pairs.len()
+	while $i > 0 {
+		$i = $i - 1
+		match pairs.get($i) {
+			Ok((key, value)) => {
+				$dict = $dict.insert(key, value)
+			}
+			Err(_) => {}
+		}
+	}
+	$dict
+}
+
+html_comment_start : List(U8)
+html_comment_start = ['<', '!', '-', '-']
+
+html_comment_end : List(U8)
+html_comment_end = ['-', '-', '>']
+
+decl_start : List(U8)
+decl_start = ['<', '!']
+
+close_tag_start : List(U8)
+close_tag_start = ['<', '/']
+
+pi_start : List(U8)
+pi_start = ['<', '?']
+
+gt_word : List(U8)
+gt_word = ['>']
+
+self_close_word : List(U8)
+self_close_word = ['/', '>']
+
+script_end_word : List(U8)
+script_end_word = ['<', '/', 's', 'c', 'r', 'i', 'p', 't']
+
+style_end_word : List(U8)
+style_end_word = ['<', '/', 's', 't', 'y', 'l', 'e']
+
 ## How [HtmlPage.rewrite] reads an attribute's value.
 kind_of : Tag, Str, List(U8) -> [OnePath, Candidates, Css, Root, Other]
 kind_of = |tag, name, bytes|
-	if ["src", "href", "poster", "xlink:href"].contains(name) {
+	if name == "src" or name == "href" or name == "poster" or name == "xlink:href" {
 		OnePath
 	} else if name == "srcset" or name == "imagesrcset" {
 		Candidates
@@ -124,12 +189,20 @@ is_card_image = |property| {
 }
 
 ## `raw` with the hashed name, when it leads to a file a build renames.
-renamed_path : Str, Str, Str, List((Str, Str)) -> Try(Str, [Kept])
+renamed_path : Str, Str, Str, Dict(Str, Str) -> Try(Str, [Kept])
 renamed_path = |raw, page, client_url, renames| {
 	target = Reference.resolve(page, raw, client_url) ? |_| Kept
-	(_, hashed) = renames.find_first(|(plain, _)| plain == target) ? |_| Kept
+	hashed = renames.get(target) ? |_| Kept
 	Ok(Reference.renamed(raw, hashed))
 }
+
+## Whether `raw` leads to a file a build renames.
+is_renamed_path : Str, Str, Str, Dict(Str, Str) -> Bool
+is_renamed_path = |raw, page, client_url, renames|
+	match Reference.resolve(page, raw, client_url) {
+		Ok(target) => renames.get(target).is_ok()
+		Err(_) => False
+	}
 
 ## A `srcset`, with each candidate's path renamed: the candidates are split by
 ## commas, and each is a path with a width or a density after it.
@@ -187,20 +260,29 @@ start_tags = |bytes, lower| {
 	var $tags = []
 	var $i = 0
 	while $i < bytes.len() {
-		if at(lower, $i, "<!--") {
-			$i = after(lower, $i + 4, "-->")
-		} else if at(lower, $i, "<!") or at(lower, $i, "</") or at(lower, $i, "<?") {
-			$i = after(lower, $i + 2, ">")
-		} else if bytes.get($i) == Ok('<') and is_letter(bytes.get($i + 1) ?? 0) {
-			tag = read_tag(bytes, lower, $i + 1)
-			body_end =
-				if tag.closed or !["script", "style"].contains(tag.name) {
-					tag.end
-				} else {
-					until_word(lower, tag.end, "</${tag.name}")
-				}
-			$tags = $tags.append({ ..tag, body: { start: tag.end, end: body_end } })
-			$i = body_end
+		byte = lower.get($i) ?? 0
+		if byte == '<' {
+			if at_bytes(lower, $i, html_comment_start) {
+				$i = after(lower, $i + 4, html_comment_end)
+			} else if at_bytes(lower, $i, decl_start) or at_bytes(lower, $i, close_tag_start) or at_bytes(lower, $i, pi_start) {
+				$i = after(lower, $i + 2, gt_word)
+			} else if is_letter(bytes.get($i + 1) ?? 0) {
+				tag = read_tag(bytes, lower, $i + 1)
+				body_end =
+					if tag.closed {
+						tag.end
+					} else if tag.name == "script" {
+						until_word(lower, tag.end, script_end_word)
+					} else if tag.name == "style" {
+						until_word(lower, tag.end, style_end_word)
+					} else {
+						tag.end
+					}
+				$tags = $tags.append({ ..tag, body: { start: tag.end, end: body_end } })
+				$i = body_end
+			} else {
+				$i = $i + 1
+			}
 		} else {
 			$i = $i + 1
 		}
@@ -213,12 +295,16 @@ start_tags = |bytes, lower| {
 loader_folder : List(U8), List(Tag), Str, Str -> Try(Str, [NoLoader])
 loader_folder = |bytes, tags, page, client_url| {
 	for tag in tags {
-		for attribute in tag.attributes {
-			raw = text_of(bytes, attribute.value)
-			if tag.name == "script" and attribute.name == "src" and Reference.resolve(page, raw, client_url) == Ok("joy.js") {
-				path = Reference.path_of(raw)
-				if path.ends_with("joy.js") {
-					return Ok(path.drop_suffix("joy.js").drop_prefix("./"))
+		if tag.name == "script" {
+			for attribute in tag.attributes {
+				if attribute.name == "src" {
+					raw = text_of(bytes, attribute.value)
+					if Reference.resolve(page, raw, client_url) == Ok("joy.js") {
+						path = Reference.path_of(raw)
+						if path.ends_with("joy.js") {
+							return Ok(path.drop_suffix("joy.js").drop_prefix("./"))
+						}
+					}
 				}
 			}
 		}
@@ -238,7 +324,7 @@ read_tag = |bytes, lower, from| {
 		$j = skip_space(bytes, $j)
 		if $j >= bytes.len() {
 			$end = Some({ end: bytes.len(), closed: False })
-		} else if at(bytes, $j, "/>") {
+		} else if at_bytes(bytes, $j, self_close_word) {
 			$end = Some({ end: $j + 2, closed: True })
 		} else if bytes.get($j) == Ok('>') {
 			$end = Some({ end: $j + 1, closed: False })
@@ -285,24 +371,53 @@ read_tag = |bytes, lower, from| {
 text_of : List(U8), Span -> Str
 text_of = |bytes, span| Str.from_utf8(bytes.sublist({ start: span.start, len: span.end - span.start })) ?? ""
 
-at : List(U8), U64, Str -> Bool
-at = |bytes, i, word| bytes.sublist({ start: i, len: Str.to_utf8(word).len() }) == Str.to_utf8(word)
+at_bytes : List(U8), U64, List(U8) -> Bool
+at_bytes = |bytes, i, needle| {
+	n = needle.len()
+	if n > bytes.len() or i > bytes.len() - n {
+		False
+	} else {
+		var $j = 0
+		var $ok = True
+		while $ok and $j < n {
+			if bytes.get(i + $j) != needle.get($j) {
+				$ok = False
+			}
+			$j = $j + 1
+		}
+		$ok
+	}
+}
 
 ## The index just past the next `word` from `from`, or the end.
-after : List(U8), U64, Str -> U64
+after : List(U8), U64, List(U8) -> U64
 after = |bytes, from, word| {
 	at_word = until_word(bytes, from, word)
-	if (at_word < bytes.len()) at_word + Str.to_utf8(word).len() else bytes.len()
+	if (at_word < bytes.len()) at_word + word.len() else bytes.len()
 }
 
 ## The index of the next `word` from `from`, or the end.
-until_word : List(U8), U64, Str -> U64
+until_word : List(U8), U64, List(U8) -> U64
 until_word = |bytes, from, word| {
-	var $i = from
-	while $i < bytes.len() and !at(bytes, $i, word) {
-		$i = $i + 1
+	n = word.len()
+	if n == 0 {
+		from
+	} else if n > bytes.len() {
+		bytes.len()
+	} else {
+		limit = bytes.len() - n
+		first = word.get(0)
+		var $i = from
+		var $found = False
+		while !$found and $i <= limit {
+			if bytes.get($i) == first and at_bytes(bytes, $i, word) {
+				$found = True
+			} else {
+				$i = $i + 1
+			}
+		}
+		if ($found) $i else bytes.len()
 	}
-	$i
 }
 
 until : List(U8), U64, (U8 -> Bool) -> U64
