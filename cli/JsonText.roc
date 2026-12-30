@@ -2,11 +2,35 @@
 JsonText :: [].{
 	string : Str -> Str
 	string = |text| {
-		escaped =
-			Str.to_utf8(text)
-				.map(escape_byte)
-				.join()
-		"\"${Str.from_utf8(escaped) ?? text}\""
+		bytes = Str.to_utf8(text)
+		var $out = List.with_capacity(bytes.len() + 2)
+		$out = $out.append('"')
+		for byte in bytes {
+			if byte == '"' {
+				$out = $out.append('\\').append('"')
+			} else if byte == '\\' {
+				$out = $out.append('\\').append('\\')
+			} else if byte == '\n' {
+				$out = $out.append('\\').append('n')
+			} else if byte == '\r' {
+				$out = $out.append('\\').append('r')
+			} else if byte == '\t' {
+				$out = $out.append('\\').append('t')
+			} else if byte < 0x20 {
+				$out =
+					$out
+						.append('\\')
+						.append('u')
+						.append('0')
+						.append('0')
+						.append(hex_digit(byte // 16))
+						.append(hex_digit(byte % 16))
+			} else {
+				$out = $out.append(byte)
+			}
+		}
+		$out = $out.append('"')
+		Str.from_utf8($out) ?? text
 	}
 
 	object : List((Str, Str)) -> Str
@@ -21,21 +45,5 @@ JsonText :: [].{
 	array = |items| "[${Str.join_with(items, ", ")}]"
 }
 
-escape_byte : U8 -> List(U8)
-escape_byte = |byte|
-	if byte == '"' {
-		['\\', '"']
-	} else if byte == '\\' {
-		['\\', '\\']
-	} else if byte == '\n' {
-		['\\', 'n']
-	} else if byte == '\r' {
-		['\\', 'r']
-	} else if byte == '\t' {
-		['\\', 't']
-	} else if byte < 0x20 {
-		hex = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
-		['\\', 'u', '0', '0', hex.get((byte // 16).to_u64()) ?? '0', hex.get((byte % 16).to_u64()) ?? '0']
-	} else {
-		[byte]
-	}
+hex_digit : U8 -> U8
+hex_digit = |n| if n < 10 { '0' + n } else { 'a' + n - 10 }
