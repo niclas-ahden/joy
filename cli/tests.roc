@@ -2684,7 +2684,7 @@ effect_checks! = |ctx| {
 
 	# The custom effects are a module of their own, handed what they may use
 	# and nothing else. runtime.js loads it by its hashed name.
-	contains(runtime, "export default ({ defineEffect, defineSubscription, WireWriter }) => {")?
+	contains(runtime, "export default ({ defineEffect, defineSubscription, WireWriter, NO_REPLY, effectError }) => {")?
 	joys = read!(ctx, "dist/client/runtime.js")?
 	lacks(joys, "defineEffect('project/buzz_once'")?
 	contains(joys, "loadCustomEffects(() => import('./effects.")?

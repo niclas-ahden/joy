@@ -119,7 +119,7 @@ expect('a stopped listen delivers nothing', html().includes('events: one,two,thr
 // end, fails by name and says which value, where it would have been read as
 // some other number.
 {
-  const { WireReader, WireWriter } = await import('../www/runtime.js');
+  const { WireReader, WireWriter, NO_REPLY, effectError } = await import('../www/runtime.js');
   const thrown = (run) => { try { run(); return 'nothing'; } catch (err) { return `${err.name}: ${err.message}`; } };
   const disagree = ' The Roc and the JavaScript disagree on what is passed, or on its order.';
   const all = new WireReader(new WireWriter().u8(7).u16(513).u32(70000).u64(9).i64(-5).f64(640.5).bool(true).bytes([9, 8]).str('hej').u16s([0, 500, 1000]).done());
@@ -135,4 +135,24 @@ expect('a stopped listen delivers nothing', html().includes('events: one,two,thr
   expect('a u8 that is too large is refused', thrown(() => new WireWriter().u8(256)), 'RangeError: Wire: u8(256) takes a number from 0 to 255');
   expect('what is not a number is refused', thrown(() => new WireWriter().u16(NaN)), 'RangeError: Wire: u16(NaN) takes a number from 0 to 65535');
   expect('a fraction is cut, after the tag', new WireWriter().u32(1280.5).done().join(','), '3,0,5,0,0');
+
+  // 64-bit precision checks: safe Numbers work, unsafe values throw unless using BigInt.
+  const bigU64 = 0xffffffffffffffffn;
+  const minI64 = -0x8000000000000000n;
+  const bigReader = new WireReader(new WireWriter().u64(bigU64).i64(minI64).done());
+  expect('u64Big preserves full U64 range', bigReader.u64Big() === bigU64, true);
+  expect('i64Big preserves full I64 range', bigReader.i64Big() === minI64, true);
+  expect('u64 throws outside MAX_SAFE_INTEGER', thrown(() => new WireReader(new WireWriter().u64(BigInt(Number.MAX_SAFE_INTEGER) + 1n).done()).u64()).startsWith('RangeError: Wire: u64 value '), true);
+  expect('i64 throws outside MIN_SAFE_INTEGER', thrown(() => new WireReader(new WireWriter().i64(BigInt(Number.MIN_SAFE_INTEGER) - 1n).done()).i64()).startsWith('RangeError: Wire: i64 value '), true);
+  expect('writer rejects negative u64', thrown(() => new WireWriter().u64(-1)).startsWith('RangeError: Wire: u64(-1)'), true);
+  expect('writer rejects non-integer u64', thrown(() => new WireWriter().u64(1.5)).startsWith('RangeError: Wire: u64(1.5)'), true);
+  expect('writer rejects unsafe Number i64', thrown(() => new WireWriter().i64(2 ** 53)).startsWith('RangeError: Wire: i64('), true);
+  expect('writer rejects out-of-range BigInt u64', thrown(() => new WireWriter().u64(bigU64 + 1n)).startsWith('RangeError: Wire: u64('), true);
+  expect('writer rejects out-of-range BigInt i64', thrown(() => new WireWriter().i64(minI64 - 1n)).startsWith('RangeError: Wire: i64('), true);
+
+  // ok()/err() convenience tags and effectError/NO_REPLY exports.
+  const tagged = new WireReader(new WireWriter().ok().err().done());
+  expect('ok() writes u8(0) and err() writes u8(1)', `${tagged.u8()},${tagged.u8()}`, '0,1');
+  expect('effectError builds framed failure bytes', [...effectError('BadInput', 'nope')].join(','), [1, ...utf8('BadInput: nope')].join(','));
+  expect('NO_REPLY is a symbol', typeof NO_REPLY, 'symbol');
 }

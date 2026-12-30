@@ -9,7 +9,9 @@
 defineEffect('joy/port/send', (args, host) => {
   const name = args.str();
   const value = args.str();
-  host.outPort(name)?.(value); // unregistered names are a no-op
+  const handler = host.outPort(name);
+  if (handler) handler(value);
+  else console.warn(`Joy: no JavaScript handler registered for port "${name}" (use app.onPort).`);
 });
 
 //// subscription joy/port/listen
