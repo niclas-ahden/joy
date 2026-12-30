@@ -111,23 +111,15 @@ Releases :: [].{
 				Err(_) => return []
 			}
 		own_line = Releases.line_of(now)
-		releases = finals(entries)
-		movable = releases.keep_if(|(_, v)| compare(v, now) == After)
 		var $offers = []
-		for line in lines_of(movable) {
-			in_line = movable.keep_if(|(_, v)| Releases.line_of(v) == line)
-			newest = newest_of(in_line)
-			match newest {
-				Ok((entry, v)) =>
-					if line == own_line {
-						kind = if (v.numbers.take_first(2) == now.numbers.take_first(2)) Fixes else Features
-						$offers = $offers.append({ tag: entry.tag, kind, notes: entry.tag })
-					} else {
-						notes = first_of_line(releases, line) ?? entry.tag
-						$offers = $offers.append({ tag: entry.tag, kind: Breaking, notes })
-					}
-
-				Err(_) => {}
+		for group in group_by_line(finals(entries)) {
+			if compare(group.newest.version, now) == After {
+				if group.line == own_line {
+					kind = if (group.newest.version.numbers.take_first(2) == now.numbers.take_first(2)) Fixes else Features
+					$offers = $offers.append({ tag: group.newest.entry.tag, kind, notes: group.newest.entry.tag })
+				} else {
+					$offers = $offers.append({ tag: group.newest.entry.tag, kind: Breaking, notes: group.first.entry.tag })
+				}
 			}
 		}
 		$offers
@@ -140,12 +132,15 @@ Releases :: [].{
 	crossed = |from, to, entries|
 		match (Releases.version(from), Releases.version(to)) {
 			(Ok(a), Ok(b)) => {
-				releases = finals(entries)
 				from_line = Releases.line_of(a)
 				to_line = Releases.line_of(b)
-				lines_of(releases)
-					.keep_if(|line| compare_numbers(line, from_line) == After and compare_numbers(line, to_line) != After)
-					.keep_oks(|line| first_of_line(releases, line))
+				var $notes = []
+				for group in group_by_line(finals(entries)) {
+					if compare_numbers(group.line, from_line) == After and compare_numbers(group.line, to_line) != After {
+						$notes = $notes.append(group.first.entry.tag)
+					}
+				}
+				$notes
 			}
 
 			_ => []
@@ -194,49 +189,33 @@ finals = |entries|
 			},
 	)
 
-## The lines `releases` belong to, each once, oldest first.
-lines_of : List((Releases.Entry, Releases.Version)) -> List(List(U64))
-lines_of = |releases| {
-	var $lines = []
-	for (_, v) in releases {
-		line = Releases.line_of(v)
-		if !$lines.contains(line) {
-			$lines = $lines.append(line)
-		}
-	}
-	List.sort_with($lines, compare_numbers)
+LineGroup : {
+	line : List(U64),
+	first : { entry : Releases.Entry, version : Releases.Version },
+	newest : { entry : Releases.Entry, version : Releases.Version },
 }
 
-newest_of : List((Releases.Entry, Releases.Version)) -> Try((Releases.Entry, Releases.Version), [Empty])
-newest_of = |releases| {
-	var $best = Err(Empty)
-	for (entry, v) in releases {
-		match $best {
-			Ok((_, known)) if compare(known, v) != Before => {}
-			_ => {
-				$best = Ok((entry, v))
-			}
-		}
-	}
-	$best
-}
+## Releases grouped by line in a single pass, oldest line first, preserving
+## the oldest and newest release of each line.
+group_by_line : List((Releases.Entry, Releases.Version)) -> List(LineGroup)
+group_by_line = |releases| {
+	var $by_line = Dict.empty()
+	for (entry, version) in releases {
+		line = Releases.line_of(version)
+		release = { entry, version }
+		updated =
+			match Dict.get($by_line, line) {
+				Ok(group) => {
+					first = if (compare(group.first.version, version) == After) release else group.first
+					newest = if (compare(group.newest.version, version) == Before) release else group.newest
+					{ ..group, first, newest }
+				}
 
-## The tag of the oldest release of `line`.
-first_of_line : List((Releases.Entry, Releases.Version)), List(U64) -> Try(Str, [Empty])
-first_of_line = |releases, line| {
-	var $best = Err(Empty)
-	for (entry, v) in releases.keep_if(|(_, version)| Releases.line_of(version) == line) {
-		match $best {
-			Ok((_, known)) if compare(known, v) != After => {}
-			_ => {
-				$best = Ok((entry.tag, v))
+				Err(_) => { line, first: release, newest: release }
 			}
-		}
+		$by_line = Dict.insert($by_line, line, updated)
 	}
-	match $best {
-		Ok((tag, _)) => Ok(tag)
-		Err(_) => Err(Empty)
-	}
+	List.sort_with(Dict.values($by_line), |a, b| compare_numbers(a.line, b.line))
 }
 
 compare : Releases.Version, Releases.Version -> [Before, Same, After]
@@ -267,20 +246,37 @@ compare_numbers = |a, b|
 ## rc10 comes after rc9: by the number a candidate ends in, then by its text.
 compare_candidates : Str, Str -> [Before, Same, After]
 compare_candidates = |a, b| {
-	ending = |text| U64.from_str(Str.from_utf8(Str.to_utf8(text).drop_if(|byte| byte < '0' or byte > '9')) ?? "") ?? 0
-	x = ending(a)
-	y = ending(b)
+	a_bytes = Str.to_utf8(a)
+	b_bytes = Str.to_utf8(b)
+	x = candidate_number(a_bytes)
+	y = candidate_number(b_bytes)
 	if x < y {
 		Before
 	} else if x > y {
 		After
 	} else if a == b {
 		Same
-	} else if Str.to_utf8(a).len() < Str.to_utf8(b).len() {
+	} else if a_bytes.len() < b_bytes.len() {
 		Before
 	} else {
 		After
 	}
+}
+
+candidate_number : List(U8) -> U64
+candidate_number = |bytes| {
+	var $value = 0
+	for byte in bytes {
+		if byte >= '0' and byte <= '9' {
+			digit = (byte - '0').to_u64()
+			# Overflow matches U64.from_str failing and defaulting to 0.
+			if $value > (18446744073709551615 - digit) // 10 {
+				return 0
+			}
+			$value = $value * 10 + digit
+		}
+	}
+	$value
 }
 
 ## The body at `url`, following the redirect a release download answers with.
