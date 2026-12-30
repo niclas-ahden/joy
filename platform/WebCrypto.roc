@@ -100,17 +100,17 @@ WebCrypto := [].{
 	## ```
 	to_hex : List(U8) -> Str
 	to_hex = |bytes| {
-		pairs = bytes.map(
-			|b| {
-				digits = "0123456789abcdef".to_utf8()
-				hi = digits.get((b // 16).to_u64()) ?? '0'
-				lo = digits.get((b % 16).to_u64()) ?? '0'
-				Str.from_utf8_lossy([hi, lo])
-			},
-		)
-		Str.join_with(pairs, "")
+		var $out = List.with_capacity(bytes.len() * 2)
+		for b in bytes {
+			$out = $out.append(hex_digit(b // 16)).append(hex_digit(b % 16))
+		}
+		Str.from_utf8_lossy($out)
 	}
 }
+
+## One lowercase hexadecimal ASCII byte for a nibble `0..15`.
+hex_digit : U8 -> U8
+hex_digit = |n| if n < 10 { '0' + n } else { 'a' + n - 10 }
 
 ## A byte range of a browser-held file, `len` 0 for through the end.
 digest_range : WebCrypto.Algorithm, U32, U64, U64, (List(U8) -> msg) -> Effect(msg)
