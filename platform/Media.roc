@@ -86,9 +86,11 @@ Media := [].{
 	##
 	## - `mime_type` is the format, like `"audio/webm"`. `""` lets the browser
 	##   choose: Opus in WebM where it can, and MP4 in Safari.
-	## - `min_audio_bits_per_second` is the lowest audio quality you accept. A
-	##   browser that would record lower is raised to it, and one that records
-	##   higher keeps its own.
+	## - `min_audio_bits_per_second` sets `audioBitsPerSecond` on the
+	##   `MediaRecorder` when greater than `0`, with `0` leaving the browser's
+	##   default. It is passed directly in a single `MediaRecorder`
+	##   construction rather than constructing twice to probe the browser's
+	##   default, so it overrides the default bitrate when set.
 	RecordingOptions : { mime_type : Str, min_audio_bits_per_second : U32 }
 
 	## The browser's own choice of format and quality. Start from it:
