@@ -565,6 +565,7 @@ hash_assets! : Str => Try({ names : List((Str, Str)), sheets : List((Str, Str)) 
 hash_assets! = |client_url| {
 	files = files_below!("assets")?
 	var $names = []
+	var $names_dict = Dict.empty()
 	for file in files {
 		if !file.ends_with(".css") {
 			digest =
@@ -572,26 +573,39 @@ hash_assets! = |client_url| {
 					Ok(hash) => hash
 					Err(err) => return Project.could_not!("read assets/${file}", err)
 				}
-			$names = $names.append((file, with_hash(file, short_hash(digest))))
+			hashed = with_hash(file, short_hash(digest))
+			$names = $names.append((file, hashed))
+			$names_dict = $names_dict.insert(file, hashed)
 		}
 	}
-	var $waiting = files.keep_if(|file| file.ends_with(".css")).map_try!(|file| read_text!("assets/${file}").map_ok(|text| (file, text)))?
+	var $waiting =
+		files
+			.keep_if(|file| file.ends_with(".css"))
+			.map_try!(|file| read_text!("assets/${file}").map_ok(|text| (file, text, Stylesheet.references(text, file, client_url))))?
+	var $waiting_set = Set.from_list($waiting.map(|(file, _, _)| file))
 	var $sheets = []
 	while !$waiting.is_empty() {
 		waiting = $waiting
-		ready = waiting.keep_if(|(file, text)| Stylesheet.references(text, file, client_url).all(|named| !waiting.any(|(other, _)| other == named)))
+		waiting_set = $waiting_set
+		ready = waiting.keep_if(|(_, _, refs)| refs.all(|named| !waiting_set.contains(named)))
 		if ready.is_empty() {
-			return Build.fail!("These stylesheets import each other in a circle, so none of them can be named after the others: ${Str.join_with(waiting.map(|(file, _)| "assets/${file}"), ", ")}")
+			return Build.fail!("These stylesheets import each other in a circle, so none of them can be named after the others: ${Str.join_with(waiting.map(|(file, _, _)| "assets/${file}"), ", ")}")
 		}
-		for (file, text) in ready {
+		var $ready_set = Set.empty()
+		for (file, text, _) in ready {
 			rewritten = Stylesheet.rewrite(text, file, client_url, $names)
-			$names = $names.append((file, with_hash(file, short_hash(Crypt.hash!(Str.to_utf8(rewritten), Sha256)))))
+			hashed = with_hash(file, short_hash(Crypt.hash!(Str.to_utf8(rewritten), Sha256)))
+			$names = $names.append((file, hashed))
+			$names_dict = $names_dict.insert(file, hashed)
 			$sheets = $sheets.append((file, rewritten))
+			$ready_set = $ready_set.insert(file)
+			$waiting_set = $waiting_set.remove(file)
 		}
-		$waiting = waiting.drop_if(|(file, _)| ready.any(|(done, _)| done == file))
+		ready_set = $ready_set
+		$waiting = waiting.drop_if(|(file, _, _)| ready_set.contains(file))
 	}
-	names = $names
-	Ok({ names: files.keep_oks(|file| names.find_first(|(plain, _)| plain == file)), sheets: $sheets })
+	names_dict = $names_dict
+	Ok({ names: files.keep_oks(|file| names_dict.get(file).map_ok(|hashed| (file, hashed))), sheets: $sheets })
 }
 
 ## Write generated/ as the repository keeps it, with plain names, and the
@@ -627,6 +641,8 @@ generated_package! = |bundles, assets, public, client_url|
 warn_about_paths! : List(Str), Str, List(Str), Str => {}
 warn_about_paths! = |assets, public_dir, public_files, client_url| {
 	kept = public_files.append("runtime.js")
+	kept_and_assets = kept.concat(assets)
+	page_names = assets.append("joy.js").map(|plain| (plain, plain))
 	var $found = []
 	for (dir, files) in [("assets", assets), (public_dir, public_files)] {
 		for file in files {
@@ -638,9 +654,9 @@ warn_about_paths! = |assets, public_dir, public_files, client_url| {
 					if script {
 						Reference.broken(Script.relative_imported(text), file, client_url, { kept, hashed: assets })
 					} else if page {
-						HtmlPage.unrewritten(text, file, client_url, assets.append("joy.js").map(|plain| (plain, plain))).map(|name| (name, InPage))
+						HtmlPage.unrewritten(text, file, client_url, page_names).map(|name| (name, InPage))
 					} else if dir == "assets" {
-						Reference.broken(Stylesheet.named(text), file, client_url, { kept: kept.concat(assets), hashed: [] })
+						Reference.broken(Stylesheet.named(text), file, client_url, { kept: kept_and_assets, hashed: [] })
 					} else {
 						Reference.broken(Stylesheet.named(text), file, client_url, { kept, hashed: assets })
 					}
