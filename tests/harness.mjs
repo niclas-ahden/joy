@@ -70,8 +70,9 @@ export const expectAtMost = (label, got, max) => {
 // replacement), moves (a kept node re-inserted elsewhere), removals,
 // bindings (listeners attached), propWrites (live properties pinned back after
 // an event, see restoreControl in www/runtime.js). Then patchSetText, patchReplace,
-// patchAttrs, patchReorder, patchRefresh (ops emitted by the differ), and
-// lazyForces.
+// patchAttrs, patchReorder, patchRefresh (ops emitted by the differ),
+// lazyForces, and when `alloc_stat` is exported: allocs, deallocs, reallocs,
+// requestedBytes, liveAllocs, liveBytes, peakLiveBytes, reallocsMoved, jsAllocs.
 
 // A fake DOM that counts the mutations made through it. `counts` is live.
 export function countingDom(base = fakeDom) {
@@ -110,6 +111,7 @@ export function meter(app, counted) {
   if (typeof ex.patch_ops !== 'function') {
     throw new Error('meter: this wasm has no patch_ops export, rebuild it with ./build.roc');
   }
+  const hasAllocStat = typeof ex.alloc_stat === 'function';
   const snapshot = () => ({
     ...counted.counts,
     patchSetText: ex.patch_ops(0),
@@ -118,6 +120,17 @@ export function meter(app, counted) {
     patchReorder: ex.patch_ops(3),
     patchRefresh: ex.patch_ops(4),
     lazyForces: ex.lazy_forces(),
+    ...(hasAllocStat ? {
+      allocs: Number(ex.alloc_stat(0)),
+      deallocs: Number(ex.alloc_stat(1)),
+      reallocs: Number(ex.alloc_stat(2)),
+      requestedBytes: Number(ex.alloc_stat(3)),
+      liveAllocs: Number(ex.alloc_stat(4)),
+      liveBytes: Number(ex.alloc_stat(5)),
+      peakLiveBytes: Number(ex.alloc_stat(6)),
+      reallocsMoved: Number(ex.alloc_stat(7)),
+      jsAllocs: Number(ex.alloc_stat(8)),
+    } : {}),
   });
   let marked = snapshot();
   const delta = () => {
