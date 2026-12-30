@@ -208,7 +208,12 @@ Dev :: [].{
 				Some(port) if serve_files => [("PORT", port.to_str())]
 				_ => []
 			}
-		proxies = options.proxy.concat(setting_words!("JOY_PROXY")).map_try!(parse_proxy!)?.concat(behind)
+		proxies =
+			options.proxy
+				.concat(setting_words!("JOY_PROXY"))
+				.map_try!(parse_proxy!)?
+				.concat(behind)
+				.sort_with(|(a, _), (b, _)| longer_first(a, b))
 		mounts = start_mounts!(
 			options.mount.concat(setting_words!("JOY_MOUNT")).map_try!(|given| parse_mount!("--mount", given))?.map(|(prefix, dir)| { prefix, dir, download: False }),
 			options.mount_download.concat(setting_words!("JOY_MOUNT_DOWNLOAD")).map_try!(|given| parse_mount!("--mount-download", given))?.map(|(prefix, dir)| { prefix, dir, download: True }),
@@ -915,7 +920,7 @@ route! = |events, site, request| {
 			Err(_) => {}
 		}
 	}
-	match site.proxies.keep_if(|(prefix, _)| under(path, prefix)).sort_with(|(a, _), (b, _)| longer_first(a, b)).first() {
+	match site.proxies.find_first(|(prefix, _)| under(path, prefix)) {
 		Ok((_, target)) => forward!(site, target, request)
 		Err(_) =>
 		# A path without an extension is a page, so an app that changes the
