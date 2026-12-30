@@ -1352,17 +1352,27 @@ export function makeRuntime(exports, dom, root, hydrate = false, others = null) 
         // An option's new value may be the one its select names.
         if (dom.elementTag(refs[idx]) === 'option') optionsChanged(dom.parentOf(refs[idx]));
       } else if (op === OP_REFRESH_HANDLERS) {
-        // The element's attributes are unchanged except that its handlers
-        // were re-boxed by the render (they always are), so only the stored
+        // The element's attributes are unchanged except that one or more of
+        // its handlers were re-boxed by the render, so only the stored
         // handler ids move, with no attribute writes and no listener
-        // rebinding.
-        const m = eventsFor(refs[w[i++]]);
+        // rebinding. Head word 2 marks a visibility handler (disjoint from
+        // sref tags 0, 1, 3).
+        const node = refs[w[i++]];
+        let m = null;
         const n = w[i++];
         for (let k = 0; k < n; k++) {
-          i = sref(w, i);
-          const d = m.get(srefVal);
-          const id = w[i++];
-          if (d) d.id = id;
+          if (w[i] === 2) {
+            const v = nodeVis.get(node);
+            const id = w[i + 1];
+            if (v) v.id = id;
+            i += 2;
+          } else {
+            i = sref(w, i);
+            m ??= eventsFor(node);
+            const d = m.get(srefVal);
+            const id = w[i++];
+            if (d) d.id = id;
+          }
         }
       } else if (op === OP_REORDER) {
         const parentIdx = w[i++];
