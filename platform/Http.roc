@@ -64,13 +64,26 @@ timeout_to_u64 = |t|
 # Decode the response the http feature answers with. Statuses 1-99 are
 # impossible in real HTTP, so it reports transport failures in-band: raw
 # status 0 means the request never completed, raw status 1 means it timed
-# out. Everything else is a response the server actually sent.
+# out, raw status 2 means the response exceeded max_bytes. Everything else
+# is a response the server actually sent.
 to_try : { status : U16, headers : List({ name : Str, value : Str }), body : List(U8) } -> Try({ status : U16, headers : List({ name : Str, value : Str }), body : List(U8) }, [HttpErr([Timeout, NetworkError])])
 to_try = |raw|
 	if raw.status == 0 {
 		Err(HttpErr(NetworkError))
 	} else if raw.status == 1 {
 		Err(HttpErr(Timeout))
+	} else {
+		Ok(raw)
+	}
+
+to_bounded_try : { status : U16, headers : List({ name : Str, value : Str }), body : List(U8) } -> Try({ status : U16, headers : List({ name : Str, value : Str }), body : List(U8) }, [HttpErr([Timeout, NetworkError, TooLarge])])
+to_bounded_try = |raw|
+	if raw.status == 0 {
+		Err(HttpErr(NetworkError))
+	} else if raw.status == 1 {
+		Err(HttpErr(Timeout))
+	} else if raw.status == 2 {
+		Err(HttpErr(TooLarge))
 	} else {
 		Ok(raw)
 	}
@@ -192,6 +205,23 @@ Http := [].{
 	request = |req, on_result|
 		send(method_to_str(req.method), req.uri, req.headers, req.body, timeout_to_u64(req.timeout_ms), on_result)
 
+	## Default maximum response body size for bounded requests: 8 MiB.
+	default_max_bytes : U64
+	default_max_bytes = 8_388_608
+
+	## A `GET` request that cancels and returns `Err(HttpErr(TooLarge))` if the
+	## response body exceeds `max_bytes`.
+	get_bounded : Str, U64, (Try(Response, [HttpErr([Timeout, NetworkError, TooLarge])]) -> msg) -> Effect(msg)
+	get_bounded = |url, max_bytes, on_result|
+		send_bounded("GET", url, [], [], 0, max_bytes, on_result)
+
+	## A request like [Http.request] that enforces `max_bytes` on the response
+	## body, cancelling the stream and returning `Err(HttpErr(TooLarge))` if it
+	## exceeds the limit (`0` disables the limit).
+	request_bounded : { method : Method, uri : Str, headers : List(Header), body : List(U8), timeout_ms : [TimeoutMilliseconds(U64), NoTimeout], max_bytes : U64 }, (Try(Response, [HttpErr([Timeout, NetworkError, TooLarge])]) -> msg) -> Effect(msg)
+	request_bounded = |req, on_result|
+		send_bounded(method_to_str(req.method), req.uri, req.headers, req.body, timeout_to_u64(req.timeout_ms), req.max_bytes, on_result)
+
 	## Upload a file the user picked, with a `POST` request. The file is the
 	## body.
 	##
@@ -248,11 +278,15 @@ Http := [].{
 		send_file(method_to_str(req.method), req.uri, req.headers, { file: req.file, start: req.start, len: req.len }, timeout_to_u64(req.timeout_ms), on_result)
 }
 
-# A request with a body: method, url, headers, the body, then the timeout
-# (0 for none).
+# A request with a body: method, url, headers, the body, timeout (0 for
+# none), then max_bytes (0 for unbounded).
 send : Str, Str, List(Http.Header), List(U8), U64, (Try(Http.Response, [HttpErr([Timeout, NetworkError])]) -> msg) -> Effect(msg)
 send = |method, url, headers, body, timeout, on_result|
-	Effect.call("joy/http/send", request_head(method, url, headers).bytes(body).u64(timeout).done(), |reply| on_result(to_try(raw_response(reply))))
+	Effect.call("joy/http/send", request_head(method, url, headers).bytes(body).u64(timeout).u64(0).done(), |reply| on_result(to_try(raw_response(reply))))
+
+send_bounded : Str, Str, List(Http.Header), List(U8), U64, U64, (Try(Http.Response, [HttpErr([Timeout, NetworkError, TooLarge])]) -> msg) -> Effect(msg)
+send_bounded = |method, url, headers, body, timeout, max_bytes, on_result|
+	Effect.call("joy/http/send", request_head(method, url, headers).bytes(body).u64(timeout).u64(max_bytes).done(), |reply| on_result(to_bounded_try(raw_response(reply))))
 
 # A request with a byte range of a browser-held file as its body: method,
 # url, headers, the file, its range (`len` 0 for through the end), then the
@@ -313,11 +347,26 @@ try_label = |result|
 		_ => "other"
 	}
 
+bounded_label = |result|
+	match result {
+		Ok(resp) => "ok:${resp.status.to_str()}"
+		Err(HttpErr(Timeout)) => "timeout"
+		Err(HttpErr(NetworkError)) => "network"
+		Err(HttpErr(TooLarge)) => "too_large"
+	}
+
 # Raw status 0 means the request never completed.
 expect try_label(to_try({ status: 0, headers: [], body: [] })) == "network"
 
 # Raw status 1 means the timeout ran out.
 expect try_label(to_try({ status: 1, headers: [], body: [] })) == "timeout"
+
+# Raw status 2 means the response exceeded max_bytes on bounded requests.
+expect bounded_label(to_bounded_try({ status: 0, headers: [], body: [] })) == "network"
+expect bounded_label(to_bounded_try({ status: 1, headers: [], body: [] })) == "timeout"
+expect bounded_label(to_bounded_try({ status: 2, headers: [], body: [] })) == "too_large"
+expect bounded_label(to_bounded_try({ status: 200, headers: [], body: [] })) == "ok:200"
+expect Http.default_max_bytes == 8_388_608
 
 # Anything the server actually sent is Ok, 4xx and 5xx included.
 expect try_label(to_try({ status: 200, headers: [], body: [] })) == "ok:200"
@@ -396,7 +445,7 @@ expect {
 				and req.method == "GET"
 				and req.url == "/api/hats"
 				and req.headers == []
-				and req.rest == Wire.writer({}).bytes([]).u64(0).done()
+				and req.rest == Wire.writer({}).bytes([]).u64(0).u64(0).done()
 				and answered(effect, answer_with(200, [], [])) == "ok:200"
 				and answered(effect, answer_with(0, [], [])) == "network"
 		Err(_) => Bool.False
@@ -409,7 +458,7 @@ expect {
 	match sent_request(effect) {
 		Ok(req) =>
 			req.method == "POST"
-				and req.rest == Wire.writer({}).bytes("{}".to_utf8()).u64(0).done()
+				and req.rest == Wire.writer({}).bytes("{}".to_utf8()).u64(0).u64(0).done()
 				and answered(effect, answer_with(1, [], [])) == "timeout"
 		Err(_) => Bool.False
 	}
@@ -431,8 +480,42 @@ expect {
 			sent.method == "PATCH"
 				and sent.url == "/api/hats/7"
 				and sent.headers == [{ name: "content-type", value: "application/json" }]
-				and sent.rest == Wire.writer({}).bytes("{}".to_utf8()).u64(2500).done()
+				and sent.rest == Wire.writer({}).bytes("{}".to_utf8()).u64(2500).u64(0).done()
 				and answered(effect, answer_with(204, [], [])) == "ok:204"
+		Err(_) => Bool.False
+	}
+}
+
+# get_bounded and request_bounded send max_bytes and decode status 2 as TooLarge.
+expect {
+	effect = Http.get_bounded("/api/hats", 1024, bounded_label)
+	match sent_request(effect) {
+		Ok(req) =>
+			req.id == "joy/http/send"
+				and req.method == "GET"
+				and req.url == "/api/hats"
+				and req.rest == Wire.writer({}).bytes([]).u64(0).u64(1024).done()
+				and answered(effect, answer_with(2, [], [])) == "too_large"
+		Err(_) => Bool.False
+	}
+}
+
+expect {
+	req = {
+		method: POST,
+		uri: "/api/hats",
+		headers: [{ name: "x-tag", value: "a" }, { name: "x-tag", value: "b" }],
+		body: "{}".to_utf8(),
+		timeout_ms: TimeoutMilliseconds(500),
+		max_bytes: 2048,
+	}
+	effect = Http.request_bounded(req, bounded_label)
+	match sent_request(effect) {
+		Ok(sent) =>
+			sent.method == "POST"
+				and sent.headers == [{ name: "x-tag", value: "a" }, { name: "x-tag", value: "b" }]
+				and sent.rest == Wire.writer({}).bytes("{}".to_utf8()).u64(500).u64(2048).done()
+				and answered(effect, answer_with(2, [], [])) == "too_large"
 		Err(_) => Bool.False
 	}
 }

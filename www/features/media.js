@@ -54,6 +54,8 @@ function discardRecording(capture, id) {
   capture.recorders.delete(id);
   entry.recorder.ondataavailable = null;
   entry.recorder.onstop = null;
+  entry.recorder.onerror = null;
+  entry.chunks.length = 0;
   if (entry.recorder.state !== 'inactive') entry.recorder.stop();
 }
 
@@ -133,7 +135,7 @@ defineSubscription('joy/media/levels', (args, host, emit) => {
     clearInterval(timer);
     cancelAnimationFrame(frame);
     source.disconnect();
-    ctx.close();
+    ctx.close()?.catch?.(() => {});
   };
 });
 
@@ -156,10 +158,10 @@ defineEffect('joy/media/record', (args, host) => {
   } else if (MediaRecorder.isTypeSupported('audio/webm')) {
     options.mimeType = 'audio/webm';
   }
-  let recorder = new MediaRecorder(entry.stream, options);
-  if ((recorder.audioBitsPerSecond || 0) < min_audio_bits_per_second) {
-    recorder = new MediaRecorder(entry.stream, { ...options, audioBitsPerSecond: min_audio_bits_per_second });
+  if (min_audio_bits_per_second > 0) {
+    options.audioBitsPerSecond = min_audio_bits_per_second;
   }
+  const recorder = new MediaRecorder(entry.stream, options);
   const chunks = [];
   recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
   recorder.start();
@@ -181,7 +183,16 @@ defineEffect('joy/media/finish', (args, host) => {
   capture.recorders.delete(recorder_id);
   capture.streams.get(entry.streamId)?.recorders.delete(recorder_id);
   return new Promise((resolve, reject) => {
-    entry.recorder.onerror = (e) => reject(e.error ?? named('UnknownError', 'recording failed'));
+    const cleanup = () => {
+      entry.recorder.ondataavailable = null;
+      entry.recorder.onstop = null;
+      entry.recorder.onerror = null;
+      entry.chunks.length = 0;
+    };
+    entry.recorder.onerror = (e) => {
+      cleanup();
+      reject(e.error ?? named('UnknownError', 'recording failed'));
+    };
     entry.recorder.onstop = () => {
       const mime = entry.recorder.mimeType || '';
       const [extension, type] =
@@ -189,6 +200,7 @@ defineEffect('joy/media/finish', (args, host) => {
         : mime.includes('ogg') ? ['ogg', 'audio/ogg']
         : ['webm', 'audio/webm'];
       const file = new File(entry.chunks, `${name}.${extension}`, { type });
+      cleanup();
       const added = host.addFile(file);
       resolve(new WireWriter().u32(added.id).str(added.name).str(added.mime).u64(added.size));
     };
@@ -201,10 +213,14 @@ defineEffect('joy/media/finish', (args, host) => {
 // spread over it. A recorder's file often has no duration in its metadata
 // (Chrome reports Infinity), so the decoded audio is the source of truth.
 defineEffect('joy/media/audio_summary', async (args, host) => {
+  const MAX_AUDIO_BYTES = 64 * 1024 * 1024;
   const file_id = args.u32();
   const peak_count = args.u32();
   const file = host.file(file_id);
   if (!file) throw named('NotFoundError', 'no such file');
+  if ((file.size ?? 0) > MAX_AUDIO_BYTES) {
+    throw named('QuotaExceededError', `audio file exceeds ${MAX_AUDIO_BYTES} bytes`);
+  }
   const ctx = audioContext();
   let decoded;
   try {
@@ -212,7 +228,7 @@ defineEffect('joy/media/audio_summary', async (args, host) => {
   } catch (err) {
     throw named('EncodingError', err?.message ?? 'the audio could not be decoded');
   } finally {
-    ctx.close();
+    ctx.close()?.catch?.(() => {});
   }
   const samples = decoded.getChannelData(0);
   const peaks = [];
@@ -243,7 +259,17 @@ defineEffect('joy/media/object_url', (args, host) => {
   if (!file) throw named('NotFoundError', 'no such file');
   const objectUrls = host.own('objectUrls', () => {
     const urls = new Map(); // file id -> object URL
-    host.onUnmount(() => { for (const url of urls.values()) URL.revokeObjectURL(url); });
+    host.onFileRelease((id) => {
+      const url = urls.get(id);
+      if (url !== undefined) {
+        URL.revokeObjectURL(url);
+        urls.delete(id);
+      }
+    });
+    host.onUnmount(() => {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
+    });
     return urls;
   });
   let url = objectUrls.get(file_id);
@@ -252,6 +278,12 @@ defineEffect('joy/media/object_url', (args, host) => {
     objectUrls.set(file_id, url);
   }
   return new WireWriter().str(url);
+});
+
+//// effect joy/media/release_file
+// Drop a browser-held file and revoke any cached object URL created for it.
+defineEffect('joy/media/release_file', (args, host) => {
+  host.releaseFile(args.u32());
 });
 
 //// helper media_element needs named

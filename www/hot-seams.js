@@ -101,9 +101,9 @@ handle.hooks = {
   // What outlives one wasm instance when the app is hot reloaded into another:
   // outgoing port handlers, picked files and their ids, what to run on unmount,
   // what features keep for the app, and the perf counters.
-  shared: () => ({ outPorts, files, fileIds, unmountHooks, owned, perf }),
+  shared: () => ({ outPorts, files, fileIds, unmountHooks, fileReleaseHooks, unmountController, owned, perf }),
   share: (from) => {
-    ({ outPorts, files, fileIds, unmountHooks, owned, perf } = from);
+    ({ outPorts, files, fileIds, unmountHooks, fileReleaseHooks, unmountController, owned, perf } = from);
   },
 };
 

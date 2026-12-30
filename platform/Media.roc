@@ -202,6 +202,12 @@ Media := [].{
 			|reply| on_url(answer(reply, |r| r.str().map_ok(|(url, _)| url))),
 		)
 
+	## Release a file the browser holds, dropping it from the runtime's file
+	## table and revoking any object URL created with [Media.object_url].
+	release_file : U32 -> Effect(msg)
+	release_file = |file_id|
+		Effect.send("joy/media/release_file", Wire.writer({}).u32(file_id).done())
+
 	## Play an `<audio>` or `<video>` element, found by a CSS selector. The
 	## selector looks in your app's own view first, and then in the rest of the
 	## page.
@@ -294,3 +300,4 @@ expect problem(EffectFailed({ name: "NotSupportedError", message: "no such conta
 expect problem_named("NotFoundError") == NotFound
 expect answer([0].concat(Wire.writer({}).i64(1500).u16s([0, 500, 1000]).done()), summary) == Ok({ duration_ms: 1500, peaks: [0, 500, 1000] })
 expect answer([1].concat(Str.to_utf8("NotAllowedError: no")), file_info) == Err(NotAllowed)
+expect Media.release_file(7).identity() == { id: "joy/media/release_file", args: Wire.writer({}).u32(7).done() }

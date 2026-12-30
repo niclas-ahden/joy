@@ -622,13 +622,17 @@ export function makeRuntime(exports, dom, root, hydrate = false, others = null) 
   // input skips, and runs it once the current task is over: after a
   // trailing input has delivered what it carries, since pinning first would
   // revert text the app has not seen.
+  // Pending compositionend pin timers, cleared on stop/unmount.
+  const compositionTimers = new Set();
   const compositionListener = (domEvent) => {
     const node = domEvent.currentTarget;
-    setTimeout(() => {
+    const id = setTimeout(() => {
+      compositionTimers.delete(id);
       if (!alive) return;
       restoreControl(node);
       pinTarget(domEvent, node);
     });
+    compositionTimers.add(id);
   };
 
   function setHandler(node, name, desc) {
@@ -1825,6 +1829,16 @@ export function makeRuntime(exports, dom, root, hydrate = false, others = null) 
     },
     // Run fn when the app is unmounted, while it is still alive.
     onUnmount: (fn) => { unmountHooks.push(fn); },
+    // Aborted during unmount(), while features are cleaning up.
+    get unmountSignal() { return unmountController.signal; },
+    // Run fn with the file's id whenever a browser-held file is released.
+    onFileRelease: (fn) => { fileReleaseHooks.push(fn); },
+    // Drop a browser-held file and notify registered release listeners.
+    releaseFile: (id) => {
+      if (!files.delete(id)) return false;
+      for (const fn of fileReleaseHooks) fn(id);
+      return true;
+    },
     // What the feature keeps under `name` for this app, made on first use.
     own: (name, make) => {
       if (!owned.has(name)) owned.set(name, make());
@@ -1833,6 +1847,8 @@ export function makeRuntime(exports, dom, root, hydrate = false, others = null) 
   };
   const featurePorts = new Map(); // name -> listener (joy/port/listen)
   let unmountHooks = [];
+  let fileReleaseHooks = [];
+  let unmountController = new AbortController();
   let owned = new Map();
 
   // Modifier/repeat booleans packed for the host (mirrored in its
@@ -1952,13 +1968,16 @@ export function makeRuntime(exports, dom, root, hydrate = false, others = null) 
   // async completion (fetches, timers), which `alive` turns into no-ops. The
   // DOM is left as-is (the embedder owns the root).
   function unmount() {
-    // Features clean up while the instance is still alive (a pending
-    // debounce releases its callback), then `alive` turns any other
-    // in-flight completion into a no-op.
+    // Abort in-flight feature work and let features clean up while the
+    // instance is still alive (a pending debounce releases its callback),
+    // then `alive` turns any other in-flight completion into a no-op.
+    unmountController.abort();
     for (const hook of unmountHooks.splice(0)) hook();
+    cleanupSubtree(root);
     stop();
     outPorts.clear();
     files.clear();
+    fileReleaseHooks.length = 0;
     owned.clear();
   }
 
@@ -1970,6 +1989,8 @@ export function makeRuntime(exports, dom, root, hydrate = false, others = null) 
   // trapped (a crash is a common reason to reload).
   function stop() {
     alive = false;
+    for (const id of compositionTimers) clearTimeout(id);
+    compositionTimers.clear();
     for (const cleanup of subCleanups.values()) cleanup();
     subCleanups.clear();
     featurePorts.clear();
