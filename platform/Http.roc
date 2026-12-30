@@ -284,9 +284,17 @@ read_response = |answer| {
 	r = Wire.reader(answer)
 	(status, r1) = r.u16()?
 	(count, r2) = r1.u32()?
-	(headers, r3) = read_headers(r2, count, [])?
+	(headers, r3) = read_headers(r2, count, List.with_capacity(header_capacity(count, answer.len())))?
 	(body, _) = r3.bytes()?
 	Ok({ status, headers, body })
+}
+
+header_capacity : U32, U64 -> U64
+header_capacity = |count, bytes_len| {
+	want = count.to_u64()
+	# Each header on the wire is two tagged length-prefixed strings: at least 2 * (1 + 4) bytes.
+	limit = bytes_len // 10
+	if (want < limit) want else limit
 }
 
 read_headers : Wire.Reader, U32, List(Http.Header) -> Try((List(Http.Header), Wire.Reader), Wire.Problem)
