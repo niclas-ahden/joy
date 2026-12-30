@@ -26,18 +26,75 @@ Stylesheet :: [].{
 	## `data:` or a file outside the client folder, stays as it is.
 	rewrite : Str, Str, Str, List((Str, Str)) -> Str
 	rewrite = |css, file, client_url, names| {
+		if names.is_empty() {
+			return css
+		}
+		Stylesheet.rewrite_with(css, file, client_url, first_wins_dict(names))
+	}
+
+	## Same as [rewrite], reusing a prebuilt lookup dictionary.
+	rewrite_with : Str, Str, Str, Dict(Str, Str) -> Str
+	rewrite_with = |css, file, client_url, lookup| {
 		bytes = Str.to_utf8(css)
-		edits = spans(bytes).keep_oks(
-			|span| {
-				raw = text_of(bytes, span)
-				target = Reference.resolve(file, raw, client_url) ? |_| Unnamed
-				(_, hashed) = names.find_first(|(plain, _)| plain == target) ? |_| Unnamed
-				Ok({ start: span.start, end: span.end, text: Reference.renamed(raw, hashed) })
-			},
-		)
-		Reference.apply(bytes, edits)
+		found = spans(bytes)
+		if found.is_empty() {
+			return css
+		}
+		var $edits = []
+		for span in found {
+			raw = text_of(bytes, span)
+			match Reference.resolve(file, raw, client_url) {
+				Ok(target) =>
+					match lookup.get(target) {
+						Ok(hashed) => {
+							$edits = $edits.append({ start: span.start, end: span.end, text: Reference.renamed(raw, hashed) })
+						}
+						Err(_) => {}
+					}
+				Err(_) => {}
+			}
+		}
+		if $edits.is_empty() {
+			css
+		} else {
+			Reference.apply(bytes, $edits)
+		}
 	}
 }
+
+first_wins_dict : List((Str, Str)) -> Dict(Str, Str)
+first_wins_dict = |pairs| {
+	var $dict = Dict.empty()
+	var $i = pairs.len()
+	while $i > 0 {
+		$i = $i - 1
+		match pairs.get($i) {
+			Ok((key, value)) => {
+				$dict = $dict.insert(key, value)
+			}
+			Err(_) => {}
+		}
+	}
+	$dict
+}
+
+comment_start : List(U8)
+comment_start = ['/', '*']
+
+comment_end : List(U8)
+comment_end = ['*', '/']
+
+import_word : List(U8)
+import_word = ['i', 'm', 'p', 'o', 'r', 't']
+
+url_word : List(U8)
+url_word = ['u', 'r', 'l']
+
+image_set_word : List(U8)
+image_set_word = ['i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']
+
+webkit_image_set_word : List(U8)
+webkit_image_set_word = ['-', 'w', 'e', 'b', 'k', 'i', 't', '-', 'i', 'm', 'a', 'g', 'e', '-', 's', 'e', 't']
 
 Span : { start : U64, end : U64 }
 
@@ -57,8 +114,8 @@ spans = |bytes| {
 	var $image_set = Outside
 	while $i < bytes.len() {
 		byte = bytes.get($i) ?? 0
-		if at(bytes, $i, "/*") {
-			$i = after(bytes, $i + 2, "*/")
+		if byte == '/' and at_bytes(bytes, $i, comment_start) {
+			$i = after(bytes, $i + 2, comment_end)
 		} else if byte == '"' or byte == '\'' {
 			end = string_end(bytes, $i + 1, byte)
 			match $image_set {
@@ -82,21 +139,24 @@ spans = |bytes| {
 			$i = $i + 1
 		} else if byte == '@' {
 			name_end = name_end_at(bytes, $i + 1)
-			start = skip_space(bytes, name_end)
-			quote = bytes.get(start) ?? 0
-			if lowered(bytes, $i + 1, name_end) == "import" and (quote == '"' or quote == '\'') {
-				end = string_end(bytes, start + 1, quote)
-				$found = $found.append({ start: start + 1, end })
-				$i = end + 1
+			if eq_ascii_lower(bytes, $i + 1, name_end, import_word) {
+				start = skip_space(bytes, name_end)
+				quote = bytes.get(start) ?? 0
+				if quote == '"' or quote == '\'' {
+					end = string_end(bytes, start + 1, quote)
+					$found = $found.append({ start: start + 1, end })
+					$i = end + 1
+				} else {
+					$i = name_end
+				}
 			} else {
 				$i = name_end
 			}
 		} else if starts_name(byte) {
 			name_end = name_end_at(bytes, $i)
-			name = lowered(bytes, $i, name_end)
 			if bytes.get(name_end) == Ok('(') {
 				$depth = $depth + 1
-				if name == "url" {
+				if eq_ascii_lower(bytes, $i, name_end, url_word) {
 					start = skip_space(bytes, name_end + 1)
 					match bytes.get(start) {
 						Ok(quote) if quote == '"' or quote == '\'' => {
@@ -111,7 +171,7 @@ spans = |bytes| {
 						}
 					}
 				} else {
-					if name == "image-set" or name == "-webkit-image-set" {
+					if eq_ascii_lower(bytes, $i, name_end, image_set_word) or eq_ascii_lower(bytes, $i, name_end, webkit_image_set_word) {
 						$image_set = Inside($depth)
 					}
 					$i = name_end + 1
@@ -126,17 +186,69 @@ spans = |bytes| {
 	$found
 }
 
-at : List(U8), U64, Str -> Bool
-at = |bytes, i, word| bytes.sublist({ start: i, len: Str.to_utf8(word).len() }) == Str.to_utf8(word)
+at_bytes : List(U8), U64, List(U8) -> Bool
+at_bytes = |bytes, i, needle| {
+	n = needle.len()
+	if n > bytes.len() or i > bytes.len() - n {
+		False
+	} else {
+		var $j = 0
+		var $ok = True
+		while $ok and $j < n {
+			if bytes.get(i + $j) != needle.get($j) {
+				$ok = False
+			}
+			$j = $j + 1
+		}
+		$ok
+	}
+}
 
 ## The index just past the next `word` from `from`, or the end.
-after : List(U8), U64, Str -> U64
+after : List(U8), U64, List(U8) -> U64
 after = |bytes, from, word| {
-	var $i = from
-	while $i < bytes.len() and !at(bytes, $i, word) {
-		$i = $i + 1
+	n = word.len()
+	if n == 0 {
+		from
+	} else if n > bytes.len() {
+		bytes.len()
+	} else {
+		limit = bytes.len() - n
+		first = word.get(0)
+		var $i = from
+		var $found = False
+		while !$found and $i <= limit {
+			if bytes.get($i) == first and at_bytes(bytes, $i, word) {
+				$found = True
+			} else {
+				$i = $i + 1
+			}
+		}
+		if ($found) $i + n else bytes.len()
 	}
-	if ($i < bytes.len()) $i + Str.to_utf8(word).len() else bytes.len()
+}
+
+ascii_lower : U8 -> U8
+ascii_lower = |byte| if (byte >= 'A' and byte <= 'Z') byte + 32 else byte
+
+## Whether `bytes[start..end]` equals `needle` (already ASCII lowercase)
+## ignoring ASCII case.
+eq_ascii_lower : List(U8), U64, U64, List(U8) -> Bool
+eq_ascii_lower = |bytes, start, end, needle| {
+	n = needle.len()
+	if end < start or end - start != n {
+		False
+	} else {
+		var $j = 0
+		var $ok = True
+		while $ok and $j < n {
+			if Ok(ascii_lower(bytes.get(start + $j) ?? 0)) != needle.get($j) {
+				$ok = False
+			}
+			$j = $j + 1
+		}
+		$ok
+	}
 }
 
 ## The index of the quote that ends a string, past backslash escapes.
@@ -154,9 +266,6 @@ starts_name = |byte| (byte >= 'a' and byte <= 'z') or (byte >= 'A' and byte <= '
 
 name_end_at : List(U8), U64 -> U64
 name_end_at = |bytes, from| until(bytes, from, |byte| !(starts_name(byte) or (byte >= '0' and byte <= '9')))
-
-lowered : List(U8), U64, U64 -> Str
-lowered = |bytes, start, end| (Str.from_utf8(bytes.sublist({ start, len: end - start })) ?? "").with_ascii_lowercased()
 
 skip_space : List(U8), U64 -> U64
 skip_space = |bytes, from| until(bytes, from, |byte| !is_space(byte))
