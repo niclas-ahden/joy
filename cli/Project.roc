@@ -162,6 +162,7 @@ Project :: [].{
 	package_folders! : List(Bundle) => List(Str)
 	package_folders! = |bundles| {
 		var $found = []
+		var $seen = Set.empty()
 		var $left = bundles.map(|bundle| bundle.file)
 		while !$left.is_empty() {
 			file = $left.first() ?? ""
@@ -181,13 +182,14 @@ Project :: [].{
 					}
 				# One folder can be named by many paths.
 				real = Path.utf8(folder).canonicalize!().map_ok(Path.display) ?? folder
-				if !$found.any(|(_, known)| known == real) and (Path.utf8(folder).is_dir!() ?? False) {
-					$found = $found.append((folder, real))
+				if !$seen.contains(real) and (Path.utf8(folder).is_dir!() ?? False) {
+					$seen = $seen.insert(real)
+					$found = $found.append(folder)
 					$left = $left.append("${folder}/main.roc")
 				}
 			}
 		}
-		$found.map(|(folder, _)| folder)
+		$found
 	}
 
 	## The JavaScript file of a Roc module, for the custom effects it
@@ -378,13 +380,15 @@ own_sources! = |bundles| {
 			.map_ok(|found| found.join())
 			?? []
 	var $found = []
+	var $seen = Set.empty()
 	for file in files {
 		real = Path.utf8(file).canonicalize!().map_ok(Path.display) ?? file
-		if !$found.any(|(_, known)| known == real) {
-			$found = $found.append((file, real))
+		if !$seen.contains(real) {
+			$seen = $seen.insert(real)
+			$found = $found.append(file)
 		}
 	}
-	$found.map(|(file, _)| file)
+	$found
 }
 
 file_name : Str -> Str
