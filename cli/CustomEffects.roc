@@ -32,20 +32,25 @@ CustomEffects := [].{
 	sites : { file : Str, source : Str, home : Str }, Str -> List(Site)
 	sites = |{ file, source, home }, id| {
 		quoted = "\"${id}\""
+		id_len = id.count_utf8_bytes()
+		quoted_len = quoted.count_utf8_bytes()
 		source
 			.split_on("\n")
 			.map_with_index(|shown, index| (shown, index + 1))
 			.keep_if(|(shown, _)| !shown.trim_start().starts_with("#"))
 			.map(
 				|(shown, line)| {
-					parts = shown.split_on(quoted)
+					before = shown.split_on(quoted).drop_last(1)
+					var $offset = 0
+					var $found = List.with_capacity(before.len())
 					# What is before each place the id is written.
-					parts.drop_last(1).map_with_index(
-						|_, nth| {
-							at = Str.join_with(parts.take_first(nth + 1), quoted).count_utf8_bytes() + 1
-							{ file, line, column: at + 1, shown, under: { at, len: id.count_utf8_bytes() }, home }
-						},
-					)
+					for part in before {
+						$offset = $offset + part.count_utf8_bytes()
+						at = $offset + 1
+						$found = $found.append({ file, line, column: at + 1, shown, under: { at, len: id_len }, home })
+						$offset = $offset + quoted_len
+					}
+					$found
 				},
 			)
 			.join()
@@ -55,35 +60,49 @@ CustomEffects := [].{
 	defined : List(Str) -> List(Defined)
 	defined = |sources|
 		sources
-			.map(|source| JoyRuntime.sections(source) ?? [])
+			.map(|source| defined_in(JoyRuntime.sections(source) ?? []))
 			.join()
-			.keep_oks(
-				|section|
-					match section.kind {
-						Effect => Ok({ id: section.name, kind: Effect })
-						Subscription => Ok({ id: section.name, kind: Subscription })
-						Helper => Err(Helper)
-					},
-			)
 
 	## A report for each id among `used`, the ones in the app's wasm, that
 	## has no JavaScript of its kind among `defined`. `written` says where an
 	## id is in the source, and `scripts` are the files of JavaScript that
 	## are there.
 	problems : { used : List(Defined), defined : List(Defined), written : (Str -> List(Site)), scripts : List(Str) } -> List(Str)
-	problems = |given|
+	problems = |given| {
+		defined_set = Set.from_list(given.defined)
+		defined_ids = Set.from_list(given.defined.map(|other| other.id))
+		var $effects = []
+		var $subscriptions = []
+		for other in given.defined {
+			match other.kind {
+				Effect => {
+					$effects = $effects.append(other.id)
+				}
+				Subscription => {
+					$subscriptions = $subscriptions.append(other.id)
+				}
+			}
+		}
+		effects_list = $effects
+		subscriptions_list = $subscriptions
 		given.used
-			.keep_if(|one| !given.defined.contains(one))
+			.keep_if(|one| !defined_set.contains(one))
 			.map(
 				|one| {
 					places = (given.written)(one.id)
-					if given.defined.any(|other| other.id == one.id) {
+					if defined_ids.contains(one.id) {
 						other_kind(one, places)
 					} else {
-						undefined(one, places, given.defined.keep_if(|other| other.kind == one.kind).map(|other| other.id), given.scripts)
+						same_kind =
+							match one.kind {
+								Effect => effects_list
+								Subscription => subscriptions_list
+							}
+						undefined(one, places, same_kind, given.scripts)
 					}
 				},
 			)
+	}
 
 	## A report for each thing wrong in the JavaScript files a project and its
 	## packages bring, whatever the app uses of them: a `////` line that
@@ -92,13 +111,14 @@ CustomEffects := [].{
 	## `joys` are the ids of Joy's own.
 	malformed : List({ file : Str, source : Str }), List(Str) -> List(Str)
 	malformed = |scripts, joys| {
+		parsed = scripts.map(|{ file, source }| { file, source, sections: JoyRuntime.sections(source) })
 		lines_wrong =
-			scripts
+			parsed
 				.map(
-					|{ file, source }| {
+					|{ file, source, sections }| {
 						numbered = source.split_on("\n").map_with_index(|line, index| (line, index + 1))
 						unread =
-							match JoyRuntime.sections(source) {
+							match sections {
 								Err(BadSection(header)) =>
 									numbered.keep_if(|(line, _)| line == "//// ${header}").take_first(1).map(|(line, at)| not_a_section("${file}:${at.to_str()}", line))
 
@@ -109,30 +129,36 @@ CustomEffects := [].{
 					},
 				)
 				.join()
-		defines = scripts.map(|{ file, source }| CustomEffects.defined([source]).map(|one| { id: one.id, file })).join()
+		defines = parsed.map(|{ file, sections, .. }| defined_in(sections ?? []).map(|one| { id: one.id, file })).join()
 		reserved = defines.keep_if(|one| one.id.starts_with("joy/")).map(|one| joys_own(one.file, one.id))
-		twice =
-			defines
-				.map_with_index(|one, index| (one, index))
-				.keep_oks(
-					|(one, index)|
-						match defines.take_first(index).find_first(|other| other.id == one.id) {
-							Ok(first) => Ok(defined_twice(one.id, first.file, one.file))
-							Err(_) => if (joys.contains(one.id)) Ok(defined_twice(one.id, "Joy itself", one.file)) else Err(Once)
-						},
-				)
-		drifted = CustomEffects.mismatched(scripts)
+		joys_set = Set.from_list(joys)
+		var $seen = Dict.empty()
+		var $twice = []
+		for one in defines {
+			match $seen.get(one.id) {
+				Ok(first_file) => {
+					$twice = $twice.append(defined_twice(one.id, first_file, one.file))
+				}
+				Err(_) => {
+					$seen = $seen.insert(one.id, one.file)
+					if joys_set.contains(one.id) {
+						$twice = $twice.append(defined_twice(one.id, "Joy itself", one.file))
+					}
+				}
+			}
+		}
+		drifted = parsed.map(|{ file, sections, .. }| mismatched_in(file, sections ?? [])).join()
 		# Code that defines an id under no line of its own is in no section.
 		# Where a line and its code disagree, that report says it already.
 		lost =
 			if drifted.is_empty() {
-				scripts
+				parsed
 					.map(
-						|{ file, source }|
-							match JoyRuntime.sections(source) {
-								Ok(sections) => {
-									named = sections.map(|section| section.name)
-									defines_in(source).drop_if(|one| named.contains(one.id)).map(|one| no_line(file, one.define, one.id))
+						|{ file, source, sections }|
+							match sections {
+								Ok(list) => {
+									named_set = Set.from_list(list.map(|section| section.name))
+									defines_in(source).drop_if(|one| named_set.contains(one.id)).map(|one| no_line(file, one.define, one.id))
 								}
 								Err(_) => []
 							},
@@ -141,7 +167,7 @@ CustomEffects := [].{
 			} else {
 				[]
 			}
-		lines_wrong.concat(reserved).concat(twice).concat(drifted).concat(lost)
+		lines_wrong.concat(reserved).concat($twice).concat(drifted).concat(lost)
 	}
 
 	## A report for each section in `scripts` whose code does not define the
@@ -149,26 +175,7 @@ CustomEffects := [].{
 	mismatched : List({ file : Str, source : Str }) -> List(Str)
 	mismatched = |scripts|
 		scripts
-			.map(
-				|{ file, source }|
-					(JoyRuntime.sections(source) ?? []).keep_oks(
-						|section| {
-							(word, define) =
-								match section.kind {
-									Effect => ("effect", "defineEffect")
-									Subscription => ("subscription", "defineSubscription")
-									Helper => return Err(Fine)
-								}
-							# A line that is commented out defines nothing.
-							code = Str.join_with(section.code.split_on("\n").drop_if(|line| line.trim_start().starts_with("//")), "\n")
-							if ["'", "\"", "`"].any(|quote| code.contains("${define}(${quote}${section.name}${quote}")) {
-								Err(Fine)
-							} else {
-								Ok(unmatched(file, word, define, section.name))
-							}
-						},
-					),
-			)
+			.map(|{ file, source }| mismatched_in(file, JoyRuntime.sections(source) ?? []))
 			.join()
 
 	## The files of JavaScript a project and its packages bring, by the paths
@@ -195,7 +202,15 @@ CustomEffects := [].{
 				Ok(ids) => ids.join()
 				Err(problem) => return Err(Problems("Could not read the ids of the app's effects out of its wasm: ${Str.inspect(problem)}"))
 			}
-		used = marked.fold([], |seen, one| if (seen.contains(one)) seen else seen.append(one))
+		var $seen = Set.empty()
+		var $used = []
+		for one in marked {
+			if !$seen.contains(one) {
+				$seen = $seen.insert(one)
+				$used = $used.append(one)
+			}
+		}
+		used = $used
 		# roc keeps each id in the wasm as the platform's id types mark it.
 		# The text of one without a single mark means this roc does not.
 		if used.is_empty() {
@@ -220,6 +235,35 @@ CustomEffects := [].{
 		Err(Problems(Str.join_with(wrong, "\n\n")))
 	}
 }
+
+defined_in = |sections|
+	sections.keep_oks(
+		|section|
+			match section.kind {
+				Effect => Ok({ id: section.name, kind: Effect })
+				Subscription => Ok({ id: section.name, kind: Subscription })
+				Helper => Err(Helper)
+			},
+	)
+
+mismatched_in = |file, sections|
+	sections.keep_oks(
+		|section| {
+			(word, define) =
+				match section.kind {
+					Effect => ("effect", "defineEffect")
+					Subscription => ("subscription", "defineSubscription")
+					Helper => return Err(Fine)
+				}
+			# A line that is commented out defines nothing.
+			code = Str.join_with(section.code.split_on("\n").drop_if(|line| line.trim_start().starts_with("//")), "\n")
+			if ["'", "\"", "`"].any(|quote| code.contains("${define}(${quote}${section.name}${quote}")) {
+				Err(Fine)
+			} else {
+				Ok(unmatched(file, word, define, section.name))
+			}
+		},
+	)
 
 read_all! : List(Str) => List({ file : Str, source : Str })
 read_all! = |files| files.map_try!(|file| Ok({ file: tidy(file), source: Path.utf8(file).read_utf8!() ?? "" })) ?? []
@@ -269,7 +313,15 @@ undefined = |{ id, kind }, places, known, scripts| {
 			Ok({ before, .. }) => "${before}/"
 			Err(_) => id
 		}
-	alike = closest(id, known.keep_if(|other| other.starts_with(start)).fold([], |seen, other| if (seen.contains(other)) seen else seen.append(other)))
+	var $seen = Set.empty()
+	var $matching = []
+	for other in known {
+		if other.starts_with(start) and !$seen.contains(other) {
+			$seen = $seen.insert(other)
+			$matching = $matching.append(other)
+		}
+	}
+	alike = closest(id, $matching)
 	nearest =
 		match alike.first() {
 			Ok((steps, _)) => steps
@@ -410,14 +462,16 @@ defines_in = |source| {
 		.map(
 			|define|
 				code.split_on("${define}(").drop_first(1).keep_oks(
-					|after| {
-						quote = Str.from_utf8_lossy(Str.to_utf8(after).take_first(1))
-						if ["'", "\"", "`"].contains(quote) {
-							after.drop_prefix(quote).split_first(quote).map_ok(|parts| { define, id: parts.before })
+					|after|
+						if after.starts_with("'") {
+							after.drop_prefix("'").split_first("'").map_ok(|parts| { define, id: parts.before })
+						} else if after.starts_with("\"") {
+							after.drop_prefix("\"").split_first("\"").map_ok(|parts| { define, id: parts.before })
+						} else if after.starts_with("`") {
+							after.drop_prefix("`").split_first("`").map_ok(|parts| { define, id: parts.before })
 						} else {
 							Err(NotFound)
-						}
-					},
+						},
 				),
 		)
 		.join()
@@ -603,17 +657,30 @@ closest = |id, ids|
 ## into the other.
 distance : Str, Str -> U64
 distance = |from, to| {
+	xs = Str.to_utf8(from)
 	ys = Str.to_utf8(to)
-	var $row = [0].concat(ys.map_with_index(|_, j| j + 1))
-	for (x, i) in Str.to_utf8(from).map_with_index(|x, i| (x, i)) {
-		var $next = [i + 1]
-		for (y, j) in ys.map_with_index(|y, j| (y, j)) {
-			changed = ($row.get(j) ?? 0) + (if (x == y) 0 else 1)
-			added = ($next.get(j) ?? 0) + 1
-			taken = ($row.get(j + 1) ?? 0) + 1
+	width = ys.len()
+	var $row = List.with_capacity(width + 1)
+	var $init = 0
+	while $init <= width {
+		$row = $row.append($init)
+		$init = $init + 1
+	}
+	var $i = 0
+	while $i < xs.len() {
+		x = xs.get($i) ?? 0
+		var $next = List.with_capacity(width + 1).append($i + 1)
+		var $j = 0
+		while $j < width {
+			y = ys.get($j) ?? 0
+			changed = ($row.get($j) ?? 0) + (if (x == y) 0 else 1)
+			added = ($next.get($j) ?? 0) + 1
+			taken = ($row.get($j + 1) ?? 0) + 1
 			$next = $next.append(least(changed, least(added, taken)))
+			$j = $j + 1
 		}
 		$row = $next
+		$i = $i + 1
 	}
 	$row.last() ?? 0
 }
