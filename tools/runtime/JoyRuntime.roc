@@ -92,15 +92,24 @@ JoyRuntime := [].{
 	## not put there the way `ids_in` reads it.
 	texts_in : List(U8), List(Str) -> Try(List(Str), [NotWasm, BadWasm(Str)])
 	texts_in = |wasm, ids| {
-		data = Str.from_utf8_lossy(JoyRuntime.data_bytes(wasm)?)
-		Ok(ids.keep_if(|id| data.contains(id)))
+		raw_data = JoyRuntime.data_bytes(wasm)?
+		if ids.is_empty() {
+			return Ok([])
+		}
+		if raw_data.is_empty() {
+			return Ok(ids.keep_if(|id| id.is_empty()))
+		}
+		data = if (ids.any(|id| contains_replacement(id.to_utf8()))) Str.from_utf8_lossy(raw_data).to_utf8() else raw_data
+		found = find_texts(data, ids)
+		Ok(ids.keep_if(|id| id.is_empty() or found.contains(id)))
 	}
 
 	## The ids among `ids` that a wasm module uses.
 	used_ids : List(U8), List(Str) -> Try(List(Str), [NotWasm, BadWasm(Str)])
 	used_ids = |wasm, ids| {
 		found = JoyRuntime.ids_in(wasm)?
-		Ok(ids.keep_if(|id| found.any(|one| one.id == id)))
+		found_set = Set.from_list(found.map(|one| one.id))
+		Ok(ids.keep_if(|id| found_set.contains(id)))
 	}
 
 	## What a shipped app gets of a runtime: the code as written, without comments
@@ -144,7 +153,7 @@ JoyRuntime := [].{
 		parsed = features.map_try(JoyRuntime.sections)?
 		used = JoyRuntime.used_ids(wasm, effect_ids(parsed))?
 		header = "\n// Features this app uses (see tools/runtime): ${if (used.is_empty()) "none" else Str.join_with(used, ", ")}\n"
-		Ok(JoyRuntime.shipping(assemble(core, "\n", parsed, used)?).concat(header))
+		Ok(JoyRuntime.shipping(assemble(core, "\n", parsed, Set.from_list(used))?).concat(header))
 	}
 
 	## The runtime.js for development: `core` and every feature, whatever
@@ -154,7 +163,7 @@ JoyRuntime := [].{
 	full : { core : Str, features : List(Str) } -> Try(Str, [BadSection(Str), MissingHelper(Str)])
 	full = |{ core, features }| {
 		parsed = features.map_try(JoyRuntime.sections)?
-		Ok(assemble(core, "\n// Every feature, for development (see tools/runtime)\n", parsed, effect_ids(parsed))?)
+		Ok(assemble(core, "\n// Every feature, for development (see tools/runtime)\n", parsed, Set.from_list(effect_ids(parsed)))?)
 	}
 
 	## The runtime.js for several apps that load it together, the bundles of
@@ -171,10 +180,17 @@ JoyRuntime := [].{
 		parsed = features.map_try(JoyRuntime.sections)?
 		brought = custom.map_try(JoyRuntime.sections)?
 		ids = effect_ids(parsed.concat(brought))
-		per_wasm = wasms.map_try(|wasm| JoyRuntime.used_ids(wasm, ids))?
-		used = ids.keep_if(|id| per_wasm.any(|found| found.contains(id)))
+		var $found_set = Set.empty()
+		for wasm in wasms {
+			found = JoyRuntime.ids_in(wasm)?
+			for one in found {
+				$found_set = $found_set.insert(one.id)
+			}
+		}
+		found_set = $found_set
+		used = ids.keep_if(|id| found_set.contains(id))
 		header = "\n// Features these apps use (see tools/runtime): ${if (used.is_empty()) "none" else Str.join_with(used, ", ")}\n"
-		Ok({ runtime: JoyRuntime.shipping(assemble(core, "\n", parsed, used)?).concat(header), custom: JoyRuntime.custom_module(custom, Used(used))? })
+		Ok({ runtime: JoyRuntime.shipping(assemble(core, "\n", parsed, found_set)?).concat(header), custom: custom_module_from(brought, found_set)? })
 	}
 
 	## The module of the JavaScript a project and its packages bring: each
@@ -187,15 +203,10 @@ JoyRuntime := [].{
 		parsed = custom.map_try(JoyRuntime.sections)?
 		used =
 			match which {
-				Every => effect_ids(parsed)
-				Used(ids) => ids
+				Every => Set.from_list(effect_ids(parsed))
+				Used(ids) => Set.from_list(ids)
 			}
-		blocks = parsed.map_try(|feature_sections| feature_block(feature_sections, used))?.keep_if(|block| !block.is_empty())
-		if blocks.is_empty() {
-			Ok("")
-		} else {
-			Ok("// The custom effects of this app and its packages (see Custom effects in Joy's guide).\nexport default ({ defineEffect, defineSubscription, WireWriter }) => {\n${Str.join_with(blocks, "")}};\n")
-		}
+		custom_module_from(parsed, used)
 	}
 
 	## `runtime` with the line that loads the module of custom effects by
@@ -212,9 +223,20 @@ top_of_file = "(top of file)"
 effect_ids : List(List(JoyRuntime.Section)) -> List(Str)
 effect_ids = |parsed| parsed.join().keep_if(|s| s.kind != Helper).map(|s| s.name)
 
+## The custom effects module built from already-parsed sections and used ids.
+custom_module_from : List(List(JoyRuntime.Section)), Set(Str) -> Try(Str, [MissingHelper(Str)])
+custom_module_from = |parsed, used| {
+	blocks = parsed.map_try(|feature_sections| feature_block(feature_sections, used))?.keep_if(|block| !block.is_empty())
+	if blocks.is_empty() {
+		Ok("")
+	} else {
+		Ok("// The custom effects of this app and its packages (see Custom effects in Joy's guide).\nexport default ({ defineEffect, defineSubscription, WireWriter }) => {\n${Str.join_with(blocks, "")}};\n")
+	}
+}
+
 ## `core`, `header`, then each feature's code for the used ids, in a block
 ## of its own.
-assemble : Str, Str, List(List(JoyRuntime.Section)), List(Str) -> Try(Str, [MissingHelper(Str)])
+assemble : Str, Str, List(List(JoyRuntime.Section)), Set(Str) -> Try(Str, [MissingHelper(Str)])
 assemble = |core, header, parsed, used| {
 	blocks = parsed.map_try(|feature_sections| feature_block(feature_sections, used))?
 	included = blocks.keep_if(|b| !b.is_empty())
@@ -224,31 +246,57 @@ assemble = |core, header, parsed, used| {
 ## One feature's code for the used ids: their sections and every helper
 ## they need, transitively, in the order the file has them. Empty when the
 ## app uses none of the feature's effects.
-feature_block : List(JoyRuntime.Section), List(Str) -> Try(Str, [MissingHelper(Str)])
+feature_block : List(JoyRuntime.Section), Set(Str) -> Try(Str, [MissingHelper(Str)])
 feature_block = |sections, used| {
 	roots = sections.keep_if(|s| s.kind != Helper and used.contains(s.name))
 	if roots.is_empty() {
 		Ok("")
 	} else {
-		needed = helpers_needed(sections, roots.map(|s| s.needs).join(), [])?
+		needed = helpers_needed(sections, roots)?
 		chosen = sections.keep_if(|s| if (s.kind == Helper) needed.contains(s.name) else used.contains(s.name))
 		Ok("{\n${Str.join_with(chosen.map(|s| s.code), "")}}\n")
 	}
 }
 
-## The helpers in `wanted` and the ones they need in turn.
-helpers_needed : List(JoyRuntime.Section), List(Str), List(Str) -> Try(List(Str), [MissingHelper(Str)])
-helpers_needed = |sections, wanted, found|
-	match wanted {
-		[] => Ok(found)
-		[name, .. as rest] =>
-			if found.contains(name) {
-				helpers_needed(sections, rest, found)
-			} else {
-				helper = sections.find_first(|s| s.kind == Helper and s.name == name) ? |_| MissingHelper(name)
-				helpers_needed(sections, rest.concat(helper.needs), found.append(name))
+## Every helper needed by `roots`, transitively, using a first-wins lookup map
+## and a deduplicated BFS queue so each helper is visited at most once.
+helpers_needed : List(JoyRuntime.Section), List(JoyRuntime.Section) -> Try(Set(Str), [MissingHelper(Str)])
+helpers_needed = |sections, roots| {
+	var $helpers = Dict.empty()
+	for s in sections {
+		if s.kind == Helper {
+			match $helpers.get(s.name) {
+				Ok(_) => {}
+				Err(_) => {
+					$helpers = $helpers.insert(s.name, s.needs)
+				}
 			}
+		}
 	}
+	var $seen = Set.empty()
+	var $queue = []
+	for root in roots {
+		for name in root.needs {
+			if !$seen.contains(name) {
+				$seen = $seen.insert(name)
+				$queue = $queue.append(name)
+			}
+		}
+	}
+	var $head = 0
+	while $head < $queue.len() {
+		name = $queue.get($head) ?? ""
+		$head = $head + 1
+		needs = $helpers.get(name) ? |_| MissingHelper(name)
+		for dep in needs {
+			if !$seen.contains(dep) {
+				$seen = $seen.insert(dep)
+				$queue = $queue.append(dep)
+			}
+		}
+	}
+	Ok($seen)
+}
 
 ## Walk the module's sections from `at`, collecting the data section's
 ## segments. A section is an id byte and a LEB128 size, then its content.
@@ -262,34 +310,65 @@ data_sections = |wasm, at, acc|
 		next = content_at + size.to_u64()
 		if section_id == 11 {
 			(count, segments_at) = leb(wasm, content_at)?
-			data_sections(wasm, next, acc.concat(segments(wasm, segments_at, count, [])?))
+			max_bytes = if (segments_at >= wasm.len()) 0 else if (next <= wasm.len()) next - segments_at else wasm.len() - segments_at
+			data_sections(wasm, next, segments(wasm, segments_at, count, acc, max_bytes)?)
 		} else {
 			data_sections(wasm, next, acc)
 		}
 	}
 
+## Where a data segment's length field begins, after its offset expression
+## (if active).
+segment_bytes_at : List(U8), U32, U64 -> Try(U64, [BadWasm(Str)])
+segment_bytes_at = |wasm, flags, after_flags|
+	match flags {
+		0 => skip_expr(wasm, after_flags)
+		1 => Ok(after_flags)
+		2 => {
+			(_, after_memory) = leb(wasm, after_flags)?
+			skip_expr(wasm, after_memory)
+		}
+		_ => Err(BadWasm("data segment flags"))
+	}
+
 ## `count` data segments from `at`: active ones (flags 0, or 2 with a memory
 ## index) have an offset expression before their bytes, passive ones (1) do
 ## not.
-segments : List(U8), U64, U32, List(U8) -> Try(List(U8), [BadWasm(Str)])
-segments = |wasm, at, count, acc|
+segments : List(U8), U64, U32, List(U8), U64 -> Try(List(U8), [BadWasm(Str)])
+segments = |wasm, at, count, acc, max_bytes| {
 	if count == 0 {
-		Ok(acc)
-	} else {
-		(flags, after_flags) = leb(wasm, at)?
-		bytes_at =
-			match flags {
-				0 => skip_expr(wasm, after_flags)?
-				1 => after_flags
-				2 => {
-					(_, after_memory) = leb(wasm, after_flags)?
-					skip_expr(wasm, after_memory)?
-				}
-				_ => return Err(BadWasm("data segment flags"))
-			}
-		(len, content_at) = leb(wasm, bytes_at)?
-		segments(wasm, content_at + len.to_u64(), count - 1, acc.concat(wasm.sublist({ start: content_at, len: len.to_u64() })))
+		return Ok(acc)
 	}
+	if count == 1 and acc.is_empty() {
+		(flags, after_flags) = leb(wasm, at)?
+		bytes_at = segment_bytes_at(wasm, flags, after_flags)?
+		(len, content_at) = leb(wasm, bytes_at)?
+		return Ok(wasm.sublist({ start: content_at, len: len.to_u64() }))
+	}
+	var $at = at
+	var $left = count
+	var $out = if (acc.is_empty()) List.with_capacity(max_bytes) else acc.reserve(max_bytes)
+	while $left > 0 {
+		(flags, after_flags) = leb(wasm, $at)?
+		bytes_at = segment_bytes_at(wasm, flags, after_flags)?
+		(len, content_at) = leb(wasm, bytes_at)?
+		seg_len = len.to_u64()
+		seg_end = if (content_at + seg_len < wasm.len()) content_at + seg_len else wasm.len()
+		var $i = content_at
+		while $i < seg_end {
+			match wasm.get($i) {
+				Ok(byte) => {
+					$out = $out.append(byte)
+				}
+				Err(_) => {}
+			}
+			$i = $i + 1
+		}
+		$at = content_at + seg_len
+		$left = $left - 1
+	}
+	Ok($out)
+}
 
 ## Past a constant expression: instructions with LEB128 immediates (an
 ## i32 or i64 constant, a global) up to `end` (0x0b).
@@ -327,24 +406,233 @@ skip_leb = |bytes, at| {
 	if (byte.bitwise_and(0x80) == 0) Ok(at + 1) else skip_leb(bytes, at + 1)
 }
 
+## Whether `bytes` contains the UTF-8 encoding of U+FFFD (`\u(FFFD)`).
+contains_replacement : List(U8) -> Bool
+contains_replacement = |bytes| {
+	var $i = 0
+	while $i + 2 < bytes.len() {
+		if bytes.get($i) == Ok(0xef) and bytes.get($i + 1) == Ok(0xbf) and bytes.get($i + 2) == Ok(0xbd) {
+			return Bool.True
+		}
+		$i = $i + 1
+	}
+	Bool.False
+}
+
+## The non-empty ids among `ids` whose UTF-8 bytes appear anywhere in `data`,
+## matched in a single pass with an Aho-Corasick automaton (O(|data| + sum |id|)).
+find_texts : List(U8), List(Str) -> Set(Str)
+find_texts = |data, ids| {
+	var $trans = Dict.empty()
+	var $root_next = List.repeat(0, 256)
+	var $edge_head = [0]
+	var $edge_byte = []
+	var $edge_to = []
+	var $edge_next = []
+	var $fail = [0]
+	var $dict = [0]
+	var $output = [0]
+	var $patterns = []
+
+	for id in ids {
+		if !id.is_empty() {
+			var $state = 0
+			for byte in id.to_utf8() {
+				key = $state * 256 + byte.to_u64()
+				match $trans.get(key) {
+					Ok(next) => {
+						$state = next
+					}
+					Err(_) => {
+						next = $fail.len()
+						$trans = $trans.insert(key, next)
+						if $state == 0 {
+							$root_next = $root_next.set(byte.to_u64(), next) ?? []
+						}
+						head = $edge_head.get($state) ?? 0
+						$edge_head = $edge_head.set($state, $edge_to.len() + 1) ?? []
+						$edge_byte = $edge_byte.append(byte)
+						$edge_to = $edge_to.append(next)
+						$edge_next = $edge_next.append(head)
+						$edge_head = $edge_head.append(0)
+						$fail = $fail.append(0)
+						$dict = $dict.append(0)
+						$output = $output.append(0)
+						$state = next
+					}
+				}
+			}
+			if ($output.get($state) ?? 0) == 0 {
+				$patterns = $patterns.append(id)
+				$output = $output.set($state, $patterns.len()) ?? []
+			}
+		}
+	}
+
+	if $patterns.is_empty() {
+		return Set.empty()
+	}
+
+	# Build failure and dictionary-suffix links in BFS order.
+	var $queue = List.with_capacity($fail.len())
+	var $root_edge = $edge_head.get(0) ?? 0
+	while $root_edge != 0 {
+		slot = $root_edge - 1
+		$queue = $queue.append($edge_to.get(slot) ?? 0)
+		$root_edge = $edge_next.get(slot) ?? 0
+	}
+	var $head = 0
+	while $head < $queue.len() {
+		u = $queue.get($head) ?? 0
+		$head = $head + 1
+		u_fail = $fail.get(u) ?? 0
+		var $edge = $edge_head.get(u) ?? 0
+		while $edge != 0 {
+			slot = $edge - 1
+			byte = $edge_byte.get(slot) ?? 0
+			v = $edge_to.get(slot) ?? 0
+			var $f = u_fail
+			var $target = 0
+			var $done = Bool.False
+			while !$done {
+				if $f == 0 {
+					$target = $root_next.get(byte.to_u64()) ?? 0
+					$done = Bool.True
+				} else {
+					match $trans.get($f * 256 + byte.to_u64()) {
+						Ok(t) => {
+							$target = t
+							$done = Bool.True
+						}
+						Err(_) => {
+							$f = $fail.get($f) ?? 0
+						}
+					}
+				}
+			}
+			$fail = $fail.set(v, $target) ?? []
+			target_out = $output.get($target) ?? 0
+			target_dict = $dict.get($target) ?? 0
+			$dict = $dict.set(v, if (target_out != 0) $target else target_dict) ?? []
+			$queue = $queue.append(v)
+			$edge = $edge_next.get(slot) ?? 0
+		}
+	}
+
+	# Scan `data` once; clearing `output`/`dict` as states are matched ensures
+	# each pattern's suffix chain is walked at most once.
+	var $seen_patterns = List.repeat(Bool.False, $patterns.len())
+	var $remaining = $patterns.len()
+	var $cur = 0
+	var $i = 0
+	while $i < data.len() and $remaining > 0 {
+		byte = data.get($i) ?? 0
+		$i = $i + 1
+		if $cur == 0 {
+			$cur = $root_next.get(byte.to_u64()) ?? 0
+		} else {
+			var $step_done = Bool.False
+			while !$step_done {
+				match $trans.get($cur * 256 + byte.to_u64()) {
+					Ok(t) => {
+						$cur = t
+						$step_done = Bool.True
+					}
+					Err(_) => {
+						$cur = $fail.get($cur) ?? 0
+						if $cur == 0 {
+							$cur = $root_next.get(byte.to_u64()) ?? 0
+							$step_done = Bool.True
+						}
+					}
+				}
+			}
+		}
+		var $out_state = $cur
+		while $out_state != 0 {
+			pat_plus_one = $output.get($out_state) ?? 0
+			if pat_plus_one != 0 {
+				pat_idx = pat_plus_one - 1
+				if $seen_patterns.get(pat_idx) != Ok(Bool.True) {
+					$seen_patterns = $seen_patterns.set(pat_idx, Bool.True) ?? []
+					$remaining = $remaining - 1
+				}
+				$output = $output.set($out_state, 0) ?? []
+			}
+			next_out = $dict.get($out_state) ?? 0
+			$dict = $dict.set($out_state, 0) ?? []
+			$out_state = next_out
+		}
+	}
+
+	var $found = Set.empty()
+	var $p = 0
+	while $p < $patterns.len() {
+		if $seen_patterns.get($p) == Ok(Bool.True) {
+			match $patterns.get($p) {
+				Ok(id) => {
+					$found = $found.insert(id)
+				}
+				Err(_) => {}
+			}
+		}
+		$p = $p + 1
+	}
+	$found
+}
+
+## Whether `needle` matches `data` starting at `at`, assuming byte 0 already matched.
+matches_at : List(U8), U64, List(U8) -> Bool
+matches_at = |data, at, needle| {
+	var $i = 1
+	while $i < needle.len() {
+		if data.get(at + $i) != needle.get($i) {
+			return Bool.False
+		}
+		$i = $i + 1
+	}
+	Bool.True
+}
+
 ## The ids in `data` after each `mark` and up to the `>` that ends it. What
 ## stands there without being an id, by its letters, is something else's bytes.
 marked : List(U8), Str, [Effect, Subscription] -> List({ id : Str, kind : [Effect, Subscription] })
 marked = |data, mark, kind| {
 	needle = mark.to_utf8()
 	var $found = []
+	var $seen = Set.empty()
 	var $at = 0
 	while $at + needle.len() < data.len() {
-		if data.get($at) == Ok('<') and data.sublist({ start: $at, len: needle.len() }) == needle {
-			after = Str.from_utf8_lossy(data.sublist({ start: $at + needle.len(), len: longest_id + 1 }))
-			match after.split_first(">") {
-				Ok({ before, .. }) if !before.is_empty() and Str.to_utf8(before).all(in_an_id) and !$found.any(|one| one.id == before) => {
-					$found = $found.append({ id: before, kind })
+		if data.get($at) == Ok('<') and matches_at(data, $at, needle) {
+			id_start = $at + needle.len()
+			limit = if (id_start + longest_id + 1 < data.len()) id_start + longest_id + 1 else data.len()
+			var $end = id_start
+			var $closed = Bool.False
+			var $valid = Bool.True
+			while $end < limit and $valid and !$closed {
+				match data.get($end) {
+					Ok('>') => {
+						$closed = Bool.True
+					}
+					Ok(byte) if in_an_id(byte) => {
+						$end = $end + 1
+					}
+					_ => {
+						$valid = Bool.False
+					}
 				}
-				_ => {}
 			}
+			if $closed and $end > id_start {
+				id = Str.from_utf8_lossy(data.sublist({ start: id_start, len: $end - id_start }))
+				if !$seen.contains(id) {
+					$seen = $seen.insert(id)
+					$found = $found.append({ id, kind })
+				}
+			}
+			$at = if ($closed) $end + 1 else $end
+		} else {
+			$at = $at + 1
 		}
-		$at = $at + 1
 	}
 	$found
 }
@@ -397,6 +685,17 @@ expect JoyRuntime.custom_module(["//// effect my/unused\ndefineEffect('my/unused
 expect JoyRuntime.custom_module(["//// effect my/one\none();\n"], Every).map_ok(|js| js.contains("{\n//// effect my/one\none();\n}\n")) == Ok(Bool.True)
 expect JoyRuntime.with_custom("core();", "effects.abc.js") == "core();\nloadCustomEffects(() => import('./effects.abc.js'));\n"
 expect JoyRuntime.texts_in(wasm_with("x joy/test/first y"), ["joy/test/first", "joy/test/second"]) == Ok(["joy/test/first"])
+# Edge cases for multi-pattern search: empty ids, overlapping suffixes, duplicates, and non-matching text.
+expect JoyRuntime.texts_in(wasm_with("foobar"), ["", "bar", "foo", "foobar", "foo", "baz", "ob"]) == Ok(["", "bar", "foo", "foobar", "foo", "ob"])
+expect JoyRuntime.texts_in(wasm_with("aaaa"), ["a", "aa", "aaa", "aaaaa"]) == Ok(["a", "aa", "aaa"])
+expect JoyRuntime.texts_in(wasm_with(""), ["", "a"]) == Ok([""])
+expect JoyRuntime.texts_in(wasm_with("abc"), []) == Ok([])
+# Marker boundaries: nested '<' before a real marker, invalid bytes, and longest_id limit.
+expect JoyRuntime.ids_in(wasm_with("<joy-effect <joy-effect a/b><joy-effect c<joy-effect d/e>")) == Ok([{ id: "a/b", kind: Effect }, { id: "d/e", kind: Effect }])
+expect JoyRuntime.ids_in([0, 97, 115, 109, 1, 0, 0, 0, 11, 43, 2, 1, 18].concat("<joy-effect a/one>".to_utf8()).concat([1, 19]).concat("<joy-listen b/two>".to_utf8())) == Ok([{ id: "a/one", kind: Effect }, { id: "b/two", kind: Subscription }])
+expect JoyRuntime.generate({ core: "", features: ["//// effect a/b needs missing\nx\n"], wasm: wasm_with("<joy-effect a/b>") }) == Err(MissingHelper("missing"))
+expect JoyRuntime.generate({ core: "", features: ["//// helper h1 needs h2\n1\n//// helper h2 needs h1\n2\n//// effect a/b needs h1\n3\n"], wasm: wasm_with("<joy-effect a/b>") }).is_ok()
+expect JoyRuntime.generate({ core: "", features: ["//// helper h\nfirst\n//// helper h needs missing\nsecond\n//// effect a/b needs h\n3\n"], wasm: wasm_with("<joy-effect a/b>") }).map_ok(|js| js.contains("first") and js.contains("second")) == Ok(Bool.True)
 
 # Code at the top of a file is there for each of its sections, and comments are not code.
 expect JoyRuntime.sections("// about\n\n//// effect a/b\nx").map_ok(|s| s.map(|x| (x.name, x.needs))) == Ok([("a/b", [])])
