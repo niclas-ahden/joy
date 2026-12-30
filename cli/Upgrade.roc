@@ -333,8 +333,20 @@ roc_needed = |target|
 changes : Str, Found, Releases.Entry -> Str
 changes = |file, found, target| {
 	from = |named| {
-		tags = named.keep_if(|n| n.file == file).keep_oks(|n| Releases.tag_of_url(n.url))
-		tags.fold([], |seen, tag| if (seen.contains(tag)) seen else seen.append(tag))
+		var $seen = Set.empty()
+		var $tags = []
+		for n in named {
+			if n.file == file {
+				match Releases.tag_of_url(n.url) {
+					Ok(tag) if !$seen.contains(tag) => {
+						$seen = $seen.insert(tag)
+						$tags = $tags.append(tag)
+					}
+					_ => {}
+				}
+			}
+		}
+		$tags
 	}
 	step = |what, old, new|
 		match Releases.tag_of_url(new) {
@@ -379,27 +391,48 @@ HeaderString : { value : Str, start : U64, end : U64, by_platform : Bool }
 ## target was built with. Nothing outside the header changes.
 with_release : Str, Releases.Entry -> Str
 with_release = |source, target| {
-	bytes = Str.to_utf8(source)
-	var $out = []
-	var $at = 0
+	platform_bytes = Str.to_utf8(target.platform_url)
+	html_bytes = Str.to_utf8(target.html_url)
+	var $edits = []
 	for string in header_strings(source) ?? [] {
-		swapped =
-			if is_joy(string.value) {
-				Some(target.platform_url)
-			} else if is_html(string.value) {
-				Some(target.html_url)
-			} else {
-				None
-			}
-		match swapped {
-			Some(url) => {
-				$out = $out.concat(bytes.sublist({ start: $at, len: string.start - $at })).concat(Str.to_utf8(url))
-				$at = string.end
-			}
-			None => {}
+		if is_joy(string.value) {
+			$edits = $edits.append({ start: string.start, end: string.end, bytes: platform_bytes })
+		} else if is_html(string.value) {
+			$edits = $edits.append({ start: string.start, end: string.end, bytes: html_bytes })
 		}
 	}
-	Str.from_utf8($out.concat(bytes.drop_first($at))) ?? source
+	if $edits.is_empty() {
+		return source
+	}
+	bytes = Str.to_utf8(source)
+	var $total = 0
+	var $from = 0
+	for edit in $edits {
+		$total = $total + (edit.start - $from) + edit.bytes.len()
+		$from = edit.end
+	}
+	if $from < bytes.len() {
+		$total = $total + (bytes.len() - $from)
+	}
+	var $out = List.with_capacity($total)
+	var $pos = 0
+	for edit in $edits {
+		var $i = $pos
+		while $i < edit.start {
+			$out = $out.append(bytes.get($i) ?? 0)
+			$i = $i + 1
+		}
+		for byte in edit.bytes {
+			$out = $out.append(byte)
+		}
+		$pos = edit.end
+	}
+	var $i = $pos
+	while $i < bytes.len() {
+		$out = $out.append(bytes.get($i) ?? 0)
+		$i = $i + 1
+	}
+	Str.from_utf8($out) ?? source
 }
 
 ## The strings in the header of an app or a package. Any other file has no
@@ -423,13 +456,14 @@ header_strings = |source| {
 			$above = False
 		}
 	}
-	keyword = word_at(bytes, $at)
-	if keyword != "app" and keyword != "package" {
+	kw_end = word_end(bytes, $at)
+	if !bytes_equal(bytes, $at, kw_end, app_word) and !bytes_equal(bytes, $at, kw_end, package_word) {
 		return Err(NoHeader)
 	}
+	$at = kw_end
 	var $strings = []
 	var $depth = 0
-	var $last_word = ""
+	var $by_platform = False
 	while $at < count {
 		current = byte($at)
 		if current == '#' {
@@ -445,28 +479,28 @@ header_strings = |source| {
 			}
 			if $depth > 0 {
 				value = Str.from_utf8(bytes.sublist({ start, len: $end - start })) ?? ""
-				$strings = $strings.append({ value, start, end: $end, by_platform: $last_word == "platform" })
+				$strings = $strings.append({ value, start, end: $end, by_platform: $by_platform })
 			}
-			$last_word = ""
+			$by_platform = False
 			$at = $end + 1
 		} else if current == '{' {
 			$depth = $depth + 1
-			$last_word = ""
+			$by_platform = False
 			$at = $at + 1
 		} else if current == '}' {
 			if $depth <= 1 {
 				return if ($depth == 1) Ok($strings) else Err(NoHeader)
 			}
 			$depth = $depth - 1
-			$last_word = ""
+			$by_platform = False
 			$at = $at + 1
 		} else if is_word(current) {
-			word = word_at(bytes, $at)
-			$last_word = word
-			$at = $at + word.count_utf8_bytes()
+			end = word_end(bytes, $at)
+			$by_platform = bytes_equal(bytes, $at, end, platform_word)
+			$at = end
 		} else {
 			if !is_space(current) {
-				$last_word = ""
+				$by_platform = False
 			}
 			$at = $at + 1
 		}
@@ -484,15 +518,39 @@ line_end = |bytes, at| {
 	$end
 }
 
-## The name or keyword that starts at `at`, empty when none does.
-word_at : List(U8), U64 -> Str
-word_at = |bytes, at| {
+## Where the name or keyword that starts at `at` ends.
+word_end : List(U8), U64 -> U64
+word_end = |bytes, at| {
 	var $end = at
 	while $end < bytes.len() and is_word(bytes.get($end) ?? 0) {
 		$end = $end + 1
 	}
-	Str.from_utf8(bytes.sublist({ start: at, len: $end - at })) ?? ""
+	$end
 }
+
+bytes_equal : List(U8), U64, U64, List(U8) -> Bool
+bytes_equal = |bytes, start, end, expected| {
+	if end - start != expected.len() {
+		return False
+	}
+	var $i = 0
+	while $i < expected.len() {
+		if (bytes.get(start + $i) ?? 0) != (expected.get($i) ?? 0) {
+			return False
+		}
+		$i = $i + 1
+	}
+	True
+}
+
+app_word : List(U8)
+app_word = ['a', 'p', 'p']
+
+package_word : List(U8)
+package_word = ['p', 'a', 'c', 'k', 'a', 'g', 'e']
+
+platform_word : List(U8)
+platform_word = ['p', 'l', 'a', 't', 'f', 'o', 'r', 'm']
 
 is_word : U8 -> Bool
 is_word = |b| (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') or b == '_'
