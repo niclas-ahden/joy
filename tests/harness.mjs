@@ -83,10 +83,10 @@ export function countingDom(base = fakeDom) {
   const live = (node) => node.parent !== null && node.parent.tag !== '#frag';
   const dom = {
     ...base,
-    createElement: (tag) => { counts.elements += 1; return base.createElement(tag); },
+    createElement: (tag, ns) => { counts.elements += 1; return base.createElement(tag, ns); },
     createText: (s) => { counts.textNodes += 1; return base.createText(s); },
     setAttr: (node, k, v) => { counts.attrWrites += 1; base.setAttr(node, k, v); },
-    removeAttr: (node, k) => { counts.attrRemovals += 1; base.removeAttr(node, k); },
+    removeAttr: (node, k, exact) => { counts.attrRemovals += 1; base.removeAttr(node, k, exact); },
     setText: (node, s) => { counts.textWrites += 1; base.setText(node, s); },
     insertBefore: (parent, node, anchor) => {
       if (live(node)) counts.moves += 1; else counts.inserts += 1;
