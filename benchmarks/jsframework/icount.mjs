@@ -82,12 +82,22 @@ async function measure(warm, op) {
   const i0 = exports.__icount.value;
   const b0 = exports.__bulk_bytes.value;
   const d0 = domCalls;
+  const hasAlloc = typeof exports.alloc_stat === 'function';
+  const a0 = hasAlloc ? exports.alloc_stat(0) : 0n;
+  const r0 = hasAlloc ? exports.alloc_stat(2) : 0n;
+  const ab0 = hasAlloc ? exports.alloc_stat(3) : 0n;
   op(page);
-  return {
+  const out = {
     instr: Number(exports.__icount.value - i0),
     bulk: Number(exports.__bulk_bytes.value - b0),
     dom: domCalls - d0,
   };
+  if (hasAlloc) {
+    out.allocs = Number(exports.alloc_stat(0) - a0);
+    out.reallocs = Number(exports.alloc_stat(2) - r0);
+    out.bytes = Number(exports.alloc_stat(3) - ab0);
+  }
+  return out;
 }
 
 const runClear = (p) => {

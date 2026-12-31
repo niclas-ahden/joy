@@ -330,6 +330,83 @@ unsafe fn release_large(span: usize) {
     }
 }
 
+/// Allocate a span and record its requested byte end offset in header+12,
+/// without touching allocation counters (so `roc_realloc`'s move path does
+/// not double-count `allocs`/`deallocs`).
+#[inline]
+unsafe fn alloc_span(length: usize, alignment: usize) -> *mut u8 {
+    let header = header_size(alignment);
+    let total = align_up(header + length, 16);
+    let span = take_span(total);
+    if span == 0 {
+        return core::ptr::null_mut();
+    }
+    // The header's spare word records where the REQUESTED bytes end, so
+    // `lazy_same` can compare thunk captures without touching class slack,
+    // and `roc_dealloc`/`roc_realloc` can track exact requested bytes.
+    // Updated on in-place `roc_realloc` too.
+    *((span + 12) as *mut usize) = header + length;
+    (span + header) as *mut u8
+}
+
+#[inline]
+unsafe fn span_req(span: usize, header: usize) -> usize {
+    (*((span + 12) as *const usize)).saturating_sub(header)
+}
+
+// Always-on allocation counters (single-threaded wasm, zero imports).
+// `ALLOC_REQUESTED_BYTES` adds `length` on every `roc_alloc` and
+// `new_length.saturating_sub(old_req)` on every `roc_realloc` growth
+// (in-place or moved) so reallocating a buffer counts only the extra bytes
+// requested, and `LIVE_BYTES` stays exact across growth, shrink, and free.
+static mut ALLOC_COUNT: u64 = 0; // 0: cumulative roc_alloc calls (excludes realloc moves)
+static mut DEALLOC_COUNT: u64 = 0; // 1: cumulative roc_dealloc calls matching a sealed span
+static mut REALLOC_COUNT: u64 = 0; // 2: cumulative roc_realloc calls (in-place and moved)
+static mut ALLOC_REQUESTED_BYTES: u64 = 0; // 3: cumulative requested bytes
+static mut LIVE_ALLOCS: u64 = 0; // 4: current live allocations gauge
+static mut LIVE_BYTES: u64 = 0; // 5: current live requested bytes gauge
+static mut PEAK_LIVE_BYTES: u64 = 0; // 6: max live_bytes seen
+static mut REALLOC_MOVED_COUNT: u64 = 0; // 7: reallocs that allocated + copied + freed
+static mut JS_ALLOC_COUNT: u64 = 0; // 8: cumulative js_alloc calls
+
+#[inline]
+unsafe fn record_live_bytes(bytes: u64) {
+    LIVE_BYTES = bytes;
+    if bytes > PEAK_LIVE_BYTES {
+        PEAK_LIVE_BYTES = bytes;
+    }
+}
+
+/// Always-on allocation counters:
+///   0: allocs          (cumulative `roc_alloc` calls; excludes realloc moves)
+///   1: deallocs        (cumulative `roc_dealloc` calls matching a sealed span)
+///   2: reallocs        (cumulative `roc_realloc` calls)
+///   3: requested_bytes (`length` on `roc_alloc`, `new_length.saturating_sub(old_req)` on `roc_realloc`)
+///   4: live_allocs     (current live allocations gauge)
+///   5: live_bytes      (current live requested bytes gauge)
+///   6: peak_live_bytes (max `live_bytes` seen)
+///   7: reallocs_moved  (reallocs that allocated + copied + freed)
+///   8: js_allocs       (cumulative `js_alloc` calls)
+/// Any other kind returns 0.
+#[no_mangle]
+pub extern "C" fn alloc_stat(kind: u32) -> u64 {
+    // Explicit constant match arms so no bounds check (and no panic import) is emitted.
+    unsafe {
+        match kind {
+            0 => ALLOC_COUNT,
+            1 => DEALLOC_COUNT,
+            2 => REALLOC_COUNT,
+            3 => ALLOC_REQUESTED_BYTES,
+            4 => LIVE_ALLOCS,
+            5 => LIVE_BYTES,
+            6 => PEAK_LIVE_BYTES,
+            7 => REALLOC_MOVED_COUNT,
+            8 => JS_ALLOC_COUNT,
+            _ => 0,
+        }
+    }
+}
+
 /// Allocate `length` bytes aligned to `alignment` (up to 16). The returned
 /// pointer sits `max(alignment, 4)` bytes into a 16-aligned span whose first
 /// word records the span's capacity, which is how `roc_dealloc` recovers the
@@ -337,18 +414,16 @@ unsafe fn release_large(span: usize) {
 #[no_mangle]
 pub extern "C" fn roc_alloc(length: usize, alignment: usize) -> *mut u8 {
     unsafe {
-        let header = header_size(alignment);
-        let total = align_up(header + length, 16);
-        let span = take_span(total);
-        if span == 0 {
-            return core::ptr::null_mut();
+        let ptr = alloc_span(length, alignment);
+        if ptr.is_null() {
+            return ptr;
         }
-        // The header's spare word records where the REQUESTED bytes end, so
-        // `lazy_same` can compare thunk captures without touching class
-        // slack. Only meaningful until the span is reallocated in place
-        // (which callable allocations never are).
-        *((span + 12) as *mut usize) = header + length;
-        (span + header) as *mut u8
+        let len = length as u64;
+        ALLOC_COUNT += 1;
+        ALLOC_REQUESTED_BYTES += len;
+        LIVE_ALLOCS += 1;
+        record_live_bytes(LIVE_BYTES + len);
+        ptr
     }
 }
 
@@ -369,7 +444,11 @@ pub extern "C" fn roc_dealloc(ptr: *mut u8, _alignment: usize) {
     unsafe {
         let span = span_of(ptr as usize);
         if span != 0 {
+            let old_req = span_req(span, header_size(_alignment)) as u64;
             release_span(span);
+            DEALLOC_COUNT += 1;
+            LIVE_ALLOCS = LIVE_ALLOCS.saturating_sub(1);
+            LIVE_BYTES = LIVE_BYTES.saturating_sub(old_req);
         } else {
             // No sealed span found: freeing would corrupt, leaking is safe.
             DEALLOC_MISS += 1;
@@ -390,12 +469,23 @@ pub extern "C" fn roc_realloc(ptr: *mut u8, new_length: usize, alignment: usize)
             // here would silently lose them. Trap instead.
             core::arch::wasm32::unreachable();
         }
+        let header = ptr as usize - span;
+        let old_req = span_req(span, header);
         let capacity = *(span as *const usize);
         let usable = span + capacity - ptr as usize;
         if new_length <= usable {
+            *((span + 12) as *mut usize) = header + new_length;
+            REALLOC_COUNT += 1;
+            if new_length >= old_req {
+                let delta = (new_length - old_req) as u64;
+                ALLOC_REQUESTED_BYTES += delta;
+                record_live_bytes(LIVE_BYTES + delta);
+            } else {
+                LIVE_BYTES = LIVE_BYTES.saturating_sub((old_req - new_length) as u64);
+            }
             return ptr; // grows in place within the span's capacity
         }
-        let new_ptr = roc_alloc(new_length, alignment);
+        let new_ptr = alloc_span(new_length, alignment);
         if new_ptr.is_null() {
             return new_ptr;
         }
@@ -403,6 +493,15 @@ pub extern "C" fn roc_realloc(ptr: *mut u8, new_length: usize, alignment: usize)
         // full usable region is safe because it is all inside the old span.
         core::ptr::copy_nonoverlapping(ptr, new_ptr, usable);
         release_span(span);
+        REALLOC_COUNT += 1;
+        REALLOC_MOVED_COUNT += 1;
+        if new_length >= old_req {
+            let delta = (new_length - old_req) as u64;
+            ALLOC_REQUESTED_BYTES += delta;
+            record_live_bytes(LIVE_BYTES + delta);
+        } else {
+            LIVE_BYTES = LIVE_BYTES.saturating_sub((old_req - new_length) as u64);
+        }
         new_ptr
     }
 }
@@ -2515,6 +2614,7 @@ pub extern "C" fn js_alloc(len: usize) -> usize {
         if p == 0 {
             core::arch::wasm32::unreachable();
         }
+        JS_ALLOC_COUNT += 1;
         *(p as *mut isize) = 1; // refcount: owned; Roc frees it when consumed
         p + 4
     }

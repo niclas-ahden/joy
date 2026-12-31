@@ -66,6 +66,7 @@ platform ""
 				"js_alloc",
 				"heap_used",
 				"dealloc_miss",
+				"alloc_stat",
 				"lazy_forces",
 				"lazy_entries",
 				"patch_ops",
