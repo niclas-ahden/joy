@@ -24,7 +24,9 @@ TodoPage :: [].{
 		browser_type = match Env.var_str!("JOY_BROWSER") ?? "chromium" {
 			"firefox" => Firefox
 			"webkit" => WebKit
-			_ => Chromium(DefaultChannel)
+			# Use the same Chromium build as Joy's browser suite. On macOS the
+			# headless shell can lose its ICU data before the first click.
+			_ => Chromium(Full)
 		}
 		{ browser, page } = Playwright.launch_page_with!(
 			{ new: Cmd.new, os_str: OsStr.from_str, spawn!: Cmd.Command.spawn_leashed!, millis: Duration.millis },
