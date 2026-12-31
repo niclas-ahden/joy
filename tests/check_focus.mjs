@@ -4,7 +4,7 @@
 // and a stand-in for document.activeElement.
 // Run from the repo root: node tests/check_focus.mjs
 import { readFileSync } from 'node:fs';
-import { El, fakeDom, find, findTag, focused, focusCalls, htmlBare } from './fakedom.mjs';
+import { createFakeDocument, find, findTag, htmlBare } from './fakedom.mjs';
 import { appRuntime, expect, wasmPath } from './harness.mjs';
 
 const { mount } = await appRuntime('focus');
@@ -18,8 +18,9 @@ const realWarn = console.warn;
 console.warn = (...args) => { warns.push(args.join(' ')); };
 process.on('exit', () => { console.warn = realWarn; });
 
-const root = new El('#root');
-await mount({ wasm: bytes, root, flags: '', dom: fakeDom });
+const page = createFakeDocument();
+const { root, dom, focused, focusCalls } = page;
+const app = await mount({ wasm: bytes, root, flags: '', dom });
 
 expect('no input before editing', findTag(root, 'input'), null);
 expect('no focus calls yet', focusCalls.length, 0);
@@ -48,3 +49,6 @@ expect('missing selector changed nothing', focused.el, input);
 expect('model updated alongside the no-op', htmlBare(root).includes('missing 1'), true);
 expect('a miss warns once', warns.length, 1);
 expect('the warning names the effect and selector', warns[0].includes('DOM.focus') && warns[0].includes('"#nope"'), true);
+
+app.unmount();
+page.dispose();

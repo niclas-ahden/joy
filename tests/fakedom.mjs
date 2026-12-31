@@ -77,13 +77,8 @@ const liveSelection = (n) => {
   return options(n).map((o, k) => o.selected ?? def[k]);
 };
 
-export const fakeDom = {
-  createElement: (tag, ns = 'html') => {
-    const el = new El(ns === 'html' ? tag : foreignTagName(ns, tag), ns);
-    elements.push(el);
-    if (tag === 'dialog') dialogs.push(el);
-    return el;
-  },
+// Operations that depend only on the nodes supplied by the caller.
+const nodeOps = {
   createText: (s) => new Text(s),
   fragment: () => new El('#frag'),
   append: (parent, child) => { child.parent = parent; parent.children.push(child); },
@@ -112,7 +107,7 @@ export const fakeDom = {
   replaceNode: (oldNode, newNode) => {
     const p = oldNode.parent;
     if (p === null) return;
-    if (newNode.parent) fakeDom.remove(newNode);
+    if (newNode.parent) nodeOps.remove(newNode);
     const i = p.children.indexOf(oldNode);
     p.children[i] = newNode; newNode.parent = p; oldNode.parent = null;
   },
@@ -199,83 +194,12 @@ export const fakeDom = {
   // Tests put a FakeFile on the input (node.fakeFile = ...) before firing
   // its change listener, mirroring a browser's e.target.files[0].
   eventFile: (e) => e?.target?.fakeFile ?? null,
-  // Selector support is what the harnesses need: "#id" or a bare tag name,
-  // resolved against every <dialog> ever created. Calls are recorded for
-  // assertions.
-  showModal: (selector) => {
-    modalCalls.push({ kind: 'show', selector });
-    const el = findDialog(selector);
-    if (el && !el.open) el.open = true;
-    return el !== null;
-  },
-  closeModal: (selector) => {
-    modalCalls.push({ kind: 'close', selector });
-    const el = findDialog(selector);
-    if (el && el.open) el.open = false;
-    return el !== null;
-  },
-  // Same selector support ("#id", ".class" or a bare tag), resolved against
-  // every attached element. The focused element is recorded like the
-  // browser's document.activeElement, and every call like the modal ones.
-  // Like browserDom, all three report whether the selector matched.
-  focus: (selector) => {
-    focusCalls.push(selector);
-    const el = findElement(selector);
-    if (el) focused.el = el;
-    return el !== null;
-  },
-  // The element a feature module looks up, by the same selectors.
-  element: (selector) => findElement(selector),
-  onGlobal: (event, fn) => {
-    const listener = { event, fn, active: true };
-    globalListeners.push(listener);
-    return () => { listener.active = false; };
-  },
-  navigate: (url) => { navigations.push({ kind: 'navigate', url }); },
-  // As the browser's: the URL already showing is left alone, and every
-  // other change is told to the apps that listen.
-  pushUrl: (url) => {
-    if (url === fakeLocation.url) return;
-    navigations.push({ kind: 'push', url });
-    fakeLocation.url = url;
-    for (const l of activeUrlListeners()) l.fn();
-  },
-  replaceUrl: (url) => {
-    if (url === fakeLocation.url) return;
-    navigations.push({ kind: 'replace', url });
-    fakeLocation.url = url;
-    for (const l of activeUrlListeners()) l.fn();
-  },
-  restoreUrl: (url) => { fakeLocation.url = url; },
-  onUrlChange: (fn) => {
-    const listener = { fn, active: true };
-    urlListeners.push(listener);
-    return () => { listener.active = false; };
-  },
-  onLinkClick: (root, fn) => {
-    const listener = { root, fn, active: true };
-    linkListeners.push(listener);
-    return () => { listener.active = false; };
-  },
-  currentUrl: () => fakeLocation.url,
-  setTitle: (title) => { fakeDocument.title = title; },
-  scrollTo: (x, y) => { scrolls.push({ x, y }); },
   // A fake click event's target is an El.
   clickedAttr: (e, name) => {
     for (let el = e.target; el instanceof El; el = el.parent) {
       if (el.attrs.has(name)) return el.attrs.get(name);
     }
     return null;
-  },
-  textOf: (selector) => {
-    const el = findElement(selector);
-    return el === null ? null : textContent(el);
-  },
-  // `seen` is kept for assertions: a browser leaves out the first report.
-  observeVisibility: (node, rootMargin, fire, seen) => {
-    const observer = { node, rootMargin, fire, seen: Boolean(seen), active: true };
-    observers.push(observer);
-    return () => { observer.active = false; };
   },
   // The hydration probes, mirroring browserDom: node kind, text content,
   // splitting a merged text node in place, and reading attributes back
@@ -315,18 +239,6 @@ export const fakeDom = {
   },
   getProp: (n, k) => n[k],
   setProp: (n, k, v) => { n[k] = v; },
-  // Every attached radio sharing the node's name, like the browser's group.
-  radioGroup: (n) => (n.attrs.has('name')
-    ? elements.filter((el) => el.parent !== null && el.tag === 'input' &&
-        el.attrs.get('type') === 'radio' && el.attrs.get('name') === n.attrs.get('name'))
-    : []),
-  // Like browserDom's MutationObserver, over the changes `others` makes.
-  watchOthers: (root) => {
-    const seen = { nodes: new Set(), attrs: new Map(), texts: new Set(), cut: new Set() };
-    const watcher = { root, seen };
-    watchers.add(watcher);
-    return { take: () => { watchers.delete(watcher); return seen; } };
-  },
   // Every harness holds the runtime's node list against the tree after each
   // paint: the app's nodes still under the root, in list order, must be the
   // nodes under the root in document order, less what others added. A
@@ -351,14 +263,11 @@ export const fakeDom = {
   },
 };
 
-// fakeDom without the node-list check, for the benches, which would time it.
-export const uncheckedDom = { ...fakeDom, checkNodes: undefined };
-
 // A server-rendered copy of a client build's root, the way the parser hands
 // it over: same namespaces and names, adjacent text merged, empty text gone.
 export const parsedCopy = (from) => {
   const r = new El('#root');
-  for (const c of from.children) fakeDom.append(r, parsedClone(c));
+  for (const c of from.children) nodeOps.append(r, parsedClone(c));
   return r;
 };
 function parsedClone(node) {
@@ -369,11 +278,11 @@ function parsedClone(node) {
   let pending = null;
   for (const c of node.children) {
     if (c instanceof Text) { pending = (pending ?? '') + c.text; continue; }
-    if (pending) fakeDom.append(el, new Text(pending));
+    if (pending) nodeOps.append(el, new Text(pending));
     pending = null;
-    fakeDom.append(el, parsedClone(c));
+    nodeOps.append(el, parsedClone(c));
   }
-  if (pending) fakeDom.append(el, new Text(pending));
+  if (pending) nodeOps.append(el, new Text(pending));
   return el;
 }
 
@@ -381,126 +290,259 @@ const describeNode = (n) => (n === undefined ? 'nothing'
   : n instanceof Text ? `text ${JSON.stringify(n.text)}`
   : n instanceof El ? `<${n.tag}>` : 'a comment');
 
-// The watchOthers recordings in progress.
-const watchers = new Set();
 const within = (root, node) => {
   for (let p = node; p; p = p.parent) if (p === root) return true;
   return false;
-};
-const record = (node, note) => {
-  for (const w of watchers) if (within(w.root, node)) note(w.seen);
 };
 const markOthers = (node) => {
   node.byOthers = true;
   for (const c of node.children ?? []) markOthers(c);
 };
 
-// Somebody else's hand on the page, a browser extension's or an embedded
-// widget's: changes the runtime did not make. Nodes inserted through here
-// are marked `byOthers`, with everything under them, which checkNodes leaves
-// out, and a watchOthers running over the spot records each change.
-export const others = {
-  insertBefore: (parent, node, anchor = null) => {
-    markOthers(node);
-    fakeDom.insertBefore(parent, node, anchor);
-    record(node, (seen) => seen.nodes.add(node));
-  },
-  append: (parent, node) => others.insertBefore(parent, node, null),
-  // Taking a node of the page out is recorded against its parent, as a
-  // MutationObserver reports it. Their own nodes come and go unrecorded.
-  remove: (node) => {
-    record(node, (seen) => { if (!seen.nodes.has(node)) seen.cut.add(node.parent); });
-    fakeDom.remove(node);
-  },
-  // Put `wrapper` where `node` is and `node` inside it, the way a
-  // translation extension wraps text. `node` stays the page's: a
-  // MutationObserver reports it as added to the wrapper, but taken out of
-  // the page first.
-  wrap: (node, wrapper) => {
-    const parent = node.parent;
-    others.insertBefore(parent, wrapper, node);
-    others.remove(node);
-    fakeDom.append(wrapper, node);
-  },
-  // Put `theirs` where `node` is and take `node` off the page, the way a
-  // page translator swaps a text for its translation.
-  replace: (node, theirs) => {
-    others.insertBefore(node.parent, theirs, node);
-    others.remove(node);
-  },
-  // Move a node of the page to `parent`, in front of `anchor`. It stays the
-  // page's, like a wrapped one.
-  move: (node, parent, anchor = null) => {
-    others.remove(node);
-    fakeDom.insertBefore(parent, node, anchor);
-  },
-  // The attribute only, as setAttribute leaves a control's live state be.
-  setAttr: (node, k, v) => {
-    node.attrs.set(k, v);
-    record(node, (seen) => {
-      if (!seen.attrs.has(node)) seen.attrs.set(node, new Set());
-      seen.attrs.get(node).add(k);
-    });
-  },
-  setText: (node, s) => {
-    node.text = s;
-    record(node, (seen) => seen.texts.add(node));
-  },
-};
-
-// Fake location + popstate: tests set the url and call popstate() to
-// simulate the user pressing Back/Forward.
-export const fakeLocation = { url: '/' };
-export const urlListeners = [];
-export const activeUrlListeners = () => urlListeners.filter((l) => l.active);
-// A click on a link of this site inside `root`, as the browser hands it to
-// the apps that took their links over.
-export const linkListeners = [];
-export function linkClick(root, url) {
-  for (const l of linkListeners) if (l.active && l.root === root) l.fn(url);
-}
-export function popstate(url) {
-  fakeLocation.url = url;
-  for (const l of activeUrlListeners()) l.fn();
-}
-
-// The fake document.title and every scrollTo call, in order.
-export const fakeDocument = { title: '' };
-export const scrolls = [];
-
-// Every <dialog> element ever created, plus the modal calls made against
-// them, for assertions. Dialogs track `open` like the browser's property,
-// and a selector finds a connected one, as querySelector does. As each
-// harness root stands for a document, the one found is the latest made, so a
-// harness must not show dialogs in two roots at once.
-export const dialogs = [];
-export const modalCalls = [];
-function findDialog(selector) {
-  const connected = dialogs.filter((d) => d.isConnected);
-  if (selector.startsWith('#')) {
-    return connected.findLast((d) => d.attrs.get('id') === selector.slice(1)) ?? null;
-  }
-  return connected.findLast((d) => d.tag === selector) ?? null;
-}
-
-// Every element ever created, the focus calls made, and the element focus
-// landed on (`focused.el`, the fake activeElement). A detached element
-// cannot be focused, like in the browser.
-export const elements = [];
-export const focusCalls = [];
-export const focused = { el: null };
 const textContent = (n) => (n instanceof El ? n.children.map(textContent).join('') : n instanceof Text ? n.text : '');
-function findElement(selector) {
-  const attached = elements.filter((el) => el.parent !== null);
-  if (selector.startsWith('#')) {
-    return attached.find((el) => el.attrs.get('id') === selector.slice(1)) ?? null;
-  }
-  if (selector.startsWith('.')) {
-    const cls = selector.slice(1);
-    return attached.find((el) => (el.attrs.get('class') ?? '').split(' ').includes(cls)) ?? null;
-  }
-  return attached.find((el) => el.tag === selector) ?? null;
+function matches(el, selector) {
+  if (selector.startsWith('#')) return el.attrs.get('id') === selector.slice(1);
+  if (selector.startsWith('.')) return (el.attrs.get('class') ?? '').split(/\s+/).includes(selector.slice(1));
+  return el.tag === selector;
 }
+
+// Give each concurrent app its own DOM adapter and event histories. Supply
+// a parsed root for hydration. Unmount the app before calling dispose().
+export function createFakeDocument({ root = new El('#root'), url = '/' } = {}) {
+  if (!(root instanceof El)) throw new TypeError('createFakeDocument: expected an element as the document root');
+  return makeDocument(root, url);
+}
+
+function makeDocument(root, url) {
+  const watchers = new Set();
+  const record = (node, note) => {
+    for (const w of watchers) if (within(w.root, node)) note(w.seen);
+  };
+  // Somebody else's hand on the page, a browser extension's or an embedded
+  // widget's: changes the runtime did not make. Nodes inserted through here
+  // are marked `byOthers`, with everything under them, which checkNodes leaves
+  // out, and a watchOthers running over the spot records each change.
+  const others = {
+    insertBefore: (parent, node, anchor = null) => {
+      markOthers(node);
+      nodeOps.insertBefore(parent, node, anchor);
+      record(node, (seen) => seen.nodes.add(node));
+    },
+    append: (parent, node) => others.insertBefore(parent, node, null),
+    // Taking a node of the page out is recorded against its parent, as a
+    // MutationObserver reports it. Their own nodes come and go unrecorded.
+    remove: (node) => {
+      record(node, (seen) => { if (!seen.nodes.has(node)) seen.cut.add(node.parent); });
+      nodeOps.remove(node);
+    },
+    // Put `wrapper` where `node` is and `node` inside it, the way a
+    // translation extension wraps text. `node` stays the page's: a
+    // MutationObserver reports it as added to the wrapper, but taken out of
+    // the page first.
+    wrap: (node, wrapper) => {
+      const parent = node.parent;
+      others.insertBefore(parent, wrapper, node);
+      others.remove(node);
+      nodeOps.append(wrapper, node);
+    },
+    // Put `theirs` where `node` is and take `node` off the page, the way a
+    // page translator swaps a text for its translation.
+    replace: (node, theirs) => {
+      others.insertBefore(node.parent, theirs, node);
+      others.remove(node);
+    },
+    // Move a node of the page to `parent`, in front of `anchor`. It stays the
+    // page's, like a wrapped one.
+    move: (node, parent, anchor = null) => {
+      others.remove(node);
+      nodeOps.insertBefore(parent, node, anchor);
+    },
+    // The attribute only, as setAttribute leaves a control's live state be.
+    setAttr: (node, k, v) => {
+      node.attrs.set(k, v);
+      record(node, (seen) => {
+        if (!seen.attrs.has(node)) seen.attrs.set(node, new Set());
+        seen.attrs.get(node).add(k);
+      });
+    },
+    setText: (node, s) => {
+      node.text = s;
+      record(node, (seen) => seen.texts.add(node));
+    },
+  };
+
+  // Fake location + popstate: tests set the url and call popstate() to
+  // simulate the user pressing Back/Forward.
+  const location = { url };
+  const urlListeners = [];
+  const activeUrlListeners = () => urlListeners.filter((l) => l.active);
+  // A click on a link of this site inside `root`, as the browser hands it to
+  // the apps that took their links over.
+  const linkListeners = [];
+  function linkClick(root, url) {
+    for (const l of linkListeners) if (l.active && l.root === root) l.fn(url);
+  }
+  function popstate(url) {
+    location.url = url;
+    for (const l of activeUrlListeners()) l.fn();
+  }
+
+  // The fake document.title and every scrollTo call, in order.
+  const document = { title: '' };
+  const scrolls = [];
+
+  const dialogs = [];
+  const modalCalls = [];
+  const elements = [];
+  const focusCalls = [];
+  const focused = { el: null };
+  // Recorded navigation calls, visibility observers and global (document)
+  // listeners, for assertions.
+  const navigations = [];
+  const observers = [];
+  const activeObservers = () => observers.filter((o) => o.active);
+  const globalListeners = [];
+  const activeGlobalListeners = () => globalListeners.filter((l) => l.active);
+
+  // An isolated document also sees hydrated nodes and follows DOM order
+  // after a move. The shared harness has no single root, so keep its
+  // creation order and preference for the most recently mounted dialog.
+  const attached = root
+    ? () => queryAll(root, () => true)
+    : () => elements.filter(el => el.isConnected);
+  const findElement = selector => attached().find(el => matches(el, selector)) ?? null;
+  const findDialog = selector => root
+    ? attached().find(el => el.tag === 'dialog' && matches(el, selector)) ?? null
+    : dialogs.findLast(el => el.isConnected && matches(el, selector)) ?? null;
+
+  const dom = {
+    ...nodeOps,
+    createElement: (tag, ns = 'html') => {
+      const el = new El(ns === 'html' ? tag : foreignTagName(ns, tag), ns);
+      elements.push(el);
+      if (tag === 'dialog') dialogs.push(el);
+      return el;
+    },
+    showModal: (selector) => {
+      modalCalls.push({ kind: 'show', selector });
+      const el = findDialog(selector);
+      if (el && !el.open) el.open = true;
+      return el !== null;
+    },
+    closeModal: (selector) => {
+      modalCalls.push({ kind: 'close', selector });
+      const el = findDialog(selector);
+      if (el && el.open) el.open = false;
+      return el !== null;
+    },
+    // Same selector support ("#id", ".class" or a bare tag), resolved against
+    // every attached element. The focused element is recorded like the
+    // browser's document.activeElement, and every call like the modal ones.
+    // Like browserDom, all three report whether the selector matched.
+    focus: (selector) => {
+      focusCalls.push(selector);
+      const el = findElement(selector);
+      if (el) focused.el = el;
+      return el !== null;
+    },
+    // The element a feature module looks up, by the same selectors.
+    element: (selector) => findElement(selector),
+    onGlobal: (event, fn) => {
+      const listener = { event, fn, active: true };
+      globalListeners.push(listener);
+      return () => { listener.active = false; };
+    },
+    navigate: (url) => { navigations.push({ kind: 'navigate', url }); },
+    // As the browser's: the URL already showing is left alone, and every
+    // other change is told to the apps that listen.
+    pushUrl: (url) => {
+      if (url === location.url) return;
+      navigations.push({ kind: 'push', url });
+      location.url = url;
+      for (const l of activeUrlListeners()) l.fn();
+    },
+    replaceUrl: (url) => {
+      if (url === location.url) return;
+      navigations.push({ kind: 'replace', url });
+      location.url = url;
+      for (const l of activeUrlListeners()) l.fn();
+    },
+    restoreUrl: (url) => { location.url = url; },
+    onUrlChange: (fn) => {
+      const listener = { fn, active: true };
+      urlListeners.push(listener);
+      return () => { listener.active = false; };
+    },
+    onLinkClick: (root, fn) => {
+      const listener = { root, fn, active: true };
+      linkListeners.push(listener);
+      return () => { listener.active = false; };
+    },
+    currentUrl: () => location.url,
+    setTitle: (title) => { document.title = title; },
+    scrollTo: (x, y) => { scrolls.push({ x, y }); },
+    textOf: (selector) => {
+      const el = findElement(selector);
+      return el === null ? null : textContent(el);
+    },
+    // `seen` is kept for assertions: a browser leaves out the first report.
+    observeVisibility: (node, rootMargin, fire, seen) => {
+      const observer = { node, rootMargin, fire, seen: Boolean(seen), active: true };
+      observers.push(observer);
+      return () => { observer.active = false; };
+    },
+    // Every attached radio sharing the node's name, like the browser's group.
+    radioGroup: (n) => (n.attrs.has('name')
+      ? attached().filter((el) => el.tag === 'input' &&
+          el.attrs.get('type') === 'radio' && el.attrs.get('name') === n.attrs.get('name'))
+      : []),
+    // Like browserDom's MutationObserver, over the changes `others` makes.
+    watchOthers: (root) => {
+      const seen = { nodes: new Set(), attrs: new Map(), texts: new Set(), cut: new Set() };
+      const watcher = { root, seen };
+      watchers.add(watcher);
+      return { take: () => { watchers.delete(watcher); return seen; } };
+    },
+  };
+
+  function dispose() {
+    watchers.clear();
+    for (const history of [observers, globalListeners, urlListeners, linkListeners]) {
+      for (const listener of history) listener.active = false;
+      history.length = 0;
+    }
+    // Include nodes removed by a previous render and any hydrated controls.
+    for (const el of new Set([root, ...elements, ...attached()])) {
+      el.bound = {};
+      delete el.fakeFile;
+    }
+    dom.clear(root);
+    for (const history of [elements, dialogs, modalCalls, focusCalls, scrolls, navigations]) {
+      history.length = 0;
+    }
+    focused.el = null;
+    document.title = '';
+    location.url = url;
+  }
+
+  return {
+    root, dom, dispose, document, location, others, popstate, linkClick,
+    elements, dialogs, modalCalls, focused, focusCalls, scrolls, navigations,
+    observers, activeObservers, globalListeners, activeGlobalListeners,
+    urlListeners, activeUrlListeners, linkListeners,
+  };
+}
+
+// Harnesses that deliberately share a document can keep the named exports.
+export const {
+  dom: fakeDom, document: fakeDocument, location: fakeLocation, others, popstate, linkClick,
+  elements, dialogs, modalCalls, focused, focusCalls, scrolls, navigations,
+  observers, activeObservers, globalListeners, activeGlobalListeners,
+  urlListeners, activeUrlListeners, linkListeners,
+} = makeDocument(null, '/');
+
+// fakeDom without the node-list check, for the benches, which would time it.
+export const uncheckedDom = { ...fakeDom, checkNodes: undefined };
 
 // A stand-in for a browser File: named bytes with the slice()/arrayBuffer()
 // surface the runtime uses. Tests attach one to a file input (see
@@ -520,14 +562,6 @@ export class FakeFile {
     return this.bytes.slice().buffer;
   }
 }
-
-// Recorded navigation calls, visibility observers and global (document)
-// listeners, for assertions.
-export const navigations = [];
-export const observers = [];
-export const activeObservers = () => observers.filter((o) => o.active);
-export const globalListeners = [];
-export const activeGlobalListeners = () => globalListeners.filter((l) => l.active);
 
 const attrsToString = (n) =>
   n.attrs.size === 0 ? '' : ' ' + [...n.attrs].map(([k, v]) => (v === '' ? k : `${k}="${v}"`)).join(' ');

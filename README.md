@@ -157,4 +157,17 @@ $ ./examples.roc             # the suite of each example that has one (examples/
 * They find elements the way the browser suite does: by role and accessible name, label or test id (`byRole`, `byLabel` and `byTestId` in `tests/fakedom.mjs`).
 * They can put a work budget on a step. `meter` in `tests/harness.mjs` counts patch ops and DOM mutations, so a test can check that a click cost one text write and no rebuild.
 
+For tests that share a process, import `createFakeDocument` from `tests/fakedom.mjs`. Each document owns its selectors, focus, dialogs, location, listeners and recorded calls. Use `page.others` for external edits and `countingDom(page.dom)` for work budgets. Pass `{ root: parsedCopy(source) }` to hydrate an existing tree.
+
+```js
+const page = createFakeDocument({ url: '/inbox' });
+const app = await mount({ wasm, root: page.root, dom: page.dom, flags: '' });
+try {
+  // Drive the app and inspect page.focused.el or page.navigations.
+} finally {
+  app.unmount();
+  page.dispose();
+}
+```
+
 **The browser suite** in `tests/e2e/` runs on [roc-spec](https://github.com/niclas-ahden/roc-spec) and [roc-playwright](https://github.com/niclas-ahden/roc-playwright). It covers the parts which actually need a real browser, such as event dispatch and bubbling, `<dialog>`, the History API, WebCrypto, fetch, real timers, keyboard and mouse input, and recording from a fake microphone.
