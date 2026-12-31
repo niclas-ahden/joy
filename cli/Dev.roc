@@ -558,14 +558,19 @@ step_builds! = |state| {
 				}
 			}
 			Failed => {
-				failed = $state.failed.drop_if(|broken| broken.name == result.job.name).append({ name: result.job.name, log: result.log })
-				$state = { ..$state, failed }
 				if $state.names.contains(result.job.name) {
 					write_status!(did_not_build)?
 				}
-				greet!($state.events, $state.session, $state.build, failed)
-				_ = $state.events.publish!(report(result.job.name, result.log))
-				{}
+				# A client save retries every broken bundle. A repeat of the same
+				# diagnostic must not displace a newer report on open or new pages.
+				problem = { name: result.job.name, log: result.log }
+				if !$state.failed.contains(problem) {
+					failed = $state.failed.drop_if(|broken| broken.name == problem.name).append(problem)
+					$state = { ..$state, failed }
+					greet!($state.events, $state.session, $state.build, failed)
+					_ = $state.events.publish!(report(problem.name, problem.log))
+					{}
+				}
 			}
 		}
 	}
