@@ -625,7 +625,7 @@ const OP_SET_TEXT: u32 = 5; // node_idx, str_ptr, str_len; retarget a text node'
 const OP_REPLACE: u32 = 6; // node_idx, old_span, n_words, <build ops...>: swap a subtree (old_span nodes in pre-order) for a fresh one
 const OP_PATCH_ATTRS: u32 = 10; // node_idx, n_words, <attr ops...>; apply an attribute diff (sets + removals)
 const OP_REORDER: u32 = 12; // parent_idx, old_span, n_children, n_kept, n_removed, start*, <descriptors...>: rewrite a child list
-const OP_REFRESH_HANDLERS: u32 = 16; // node_idx, n_entries, (name_ptr, name_len, handler_id)*; retarget bound handlers
+const OP_REFRESH_HANDLERS: u32 = 16; // node_idx, n_entries, (name_sref id | 2 vis_id)*; retarget bound handlers
 // Removal ops, only inside a PATCH_ATTRS payload. The host diffs the two
 // attribute lists itself and emits exactly what changed, so the runtime
 // keeps no per-node record of what was set.
@@ -1593,6 +1593,44 @@ unsafe fn lazy_mark_live(off: usize) {
     }
 }
 
+/// Tombstone the index slot mapping `(cb, entry)`.
+unsafe fn idx_remove_one(cb: usize, entry: usize) {
+    if LAZY_IDX_CAP == 0 {
+        return;
+    }
+    let mut i = idx_hash(cb, LAZY_IDX_CAP);
+    loop {
+        let s = idx_slot(i);
+        if *s == IDX_EMPTY {
+            return;
+        }
+        if *s == cb as u32 && *s.add(1) as usize == entry {
+            *s = IDX_TOMB;
+            return;
+        }
+        i = (i + 1) & (LAZY_IDX_CAP - 1);
+    }
+}
+
+/// Update the index slot mapping `(cb, from_entry)` to point to `to_entry`.
+unsafe fn idx_move_entry(cb: usize, from_entry: usize, to_entry: usize) {
+    if LAZY_IDX_CAP == 0 {
+        return;
+    }
+    let mut i = idx_hash(cb, LAZY_IDX_CAP);
+    loop {
+        let s = idx_slot(i);
+        if *s == IDX_EMPTY {
+            return;
+        }
+        if *s == cb as u32 && *s.add(1) as usize == from_entry {
+            *s.add(1) = to_entry as u32;
+            return;
+        }
+        i = (i + 1) & (LAZY_IDX_CAP - 1);
+    }
+}
+
 /// Drop retained subtrees whose thunks are no longer in the retained tree.
 /// Runs after the previous tree has been dropped and before anything else
 /// allocates, so stale keys cannot alias a reused address. The dropped
@@ -1615,29 +1653,40 @@ unsafe fn lazy_sweep() {
     while i < LAZY_LEN {
         let e = lazy_entry(i);
         if *e.add(2) == 0 {
+            let dead_cb = *e as usize;
             let node = *e.add(1) as usize;
             abi::roc_drop_view(*(node as *const abi::HtmlType99));
             roc_dealloc(node as *mut u8, 8);
             if *e.add(4) > 0 {
                 LAZY_NESTED -= 1;
             }
-            let last = lazy_entry(LAZY_LEN - 1);
-            *e = *last;
-            *e.add(1) = *last.add(1);
-            *e.add(2) = *last.add(2);
-            *e.add(3) = *last.add(3);
-            *e.add(4) = *last.add(4);
-            LAZY_LEN -= 1;
+            let last_idx = LAZY_LEN - 1;
+            idx_remove_one(dead_cb, i);
+            if i != last_idx {
+                let last = lazy_entry(last_idx);
+                let last_cb = *last as usize;
+                *e = *last;
+                *e.add(1) = *last.add(1);
+                *e.add(2) = *last.add(2);
+                *e.add(3) = *last.add(3);
+                *e.add(4) = *last.add(4);
+                idx_move_entry(last_cb, last_idx, i);
+            }
+            LAZY_LEN = last_idx;
             removed = true;
         } else {
             i += 1;
         }
     }
-    // The swap-removals above moved entries, so their index rows are stale.
-    // One rebuild fixes them all (and purges tombstones). Steady-state
-    // renders remove nothing and skip this.
+    // Single/few evictions stay O(1) via the in-place tombstone + move above;
+    // only rebuild when tombstones accumulate past a quarter of capacity (or
+    // total used slots hit the 3/4 load limit) to purge tombstones and keep
+    // probe chains short. Steady-state renders remove nothing and skip this.
     if removed && LAZY_IDX_CAP != 0 {
-        idx_rebuild(LAZY_IDX_CAP);
+        let tombs = LAZY_IDX_USED - LAZY_LEN;
+        if tombs * 4 >= LAZY_IDX_CAP || LAZY_IDX_USED * 4 >= LAZY_IDX_CAP * 3 {
+            idx_rebuild(LAZY_IDX_CAP);
+        }
     }
 }
 
@@ -1664,17 +1713,16 @@ const ATTRS_SAME: u32 = 0; // nothing to emit
 const ATTRS_REFRESH: u32 = 1; // only the handler boxes changed: refresh their ids
 const ATTRS_CHANGED: u32 = 2; // anything else: full attribute patch
 
-/// Classify the difference between two elements' attribute lists. Handler
-/// boxes are freshly allocated every render, so comparing them is pointless.
-/// What matters is whether everything AROUND the boxes (names, flags, value
-/// props, key filters, string/bool attrs) is unchanged. Then the runtime
-/// only needs the new box ids (`OP_REFRESH_HANDLERS`), which skips the full
-/// attribute rewrite that would otherwise run for every handler-carrying
-/// element on every diff. File and visibility handlers stay on the full-patch
-/// path: they are rare, and their setup (input wiring, observers) lives in
-/// the runtime's attribute code. `value` and `checked` are ordinary
-/// attributes here: the runtime pins their DOM properties after the event
-/// that changed them (see restoreControl), so an unchanged one emits nothing.
+/// Classify the difference between two elements' attribute lists. When
+/// everything around handler boxes (names, flags, value props, key filters,
+/// visibility margin/key, string/bool attrs) is unchanged, compare the handler
+/// box pointers: if every box pointer matches (safe because `PREV_ROOT` stays
+/// alive across `diff()`, so an equal pointer means both trees hold a live ref
+/// to the same allocation or static box), nothing needs emitting (`ATTRS_SAME`).
+/// Otherwise emit the compact id refresh (`OP_REFRESH_HANDLERS`). `value` and
+/// `checked` are ordinary attributes here: the runtime pins their DOM
+/// properties after the event that changed them (see restoreControl), so an
+/// unchanged one emits nothing.
 unsafe fn attrs_delta(old_off: usize, new_off: usize) -> u32 {
     let old_count = read_u32(old_off + ATTRS_OFFSET + LIST_LEN_OFFSET) as usize;
     let new_count = read_u32(new_off + ATTRS_OFFSET + LIST_LEN_OFFSET) as usize;
@@ -1683,6 +1731,9 @@ unsafe fn attrs_delta(old_off: usize, new_off: usize) -> u32 {
     }
     let old_attrs = read_u32(old_off + ATTRS_OFFSET) as usize;
     let new_attrs = read_u32(new_off + ATTRS_OFFSET) as usize;
+    if old_attrs == new_attrs {
+        return ATTRS_SAME;
+    }
     let mut handlers = false;
     for i in 0..new_count {
         let a = old_attrs + i * ATTR_STRIDE;
@@ -1704,7 +1755,9 @@ unsafe fn attrs_delta(old_off: usize, new_off: usize) -> u32 {
                 {
                     return ATTRS_CHANGED;
                 }
-                handlers = true;
+                if read_u32(a + ATTR_MSG_BOX) != read_u32(b + ATTR_MSG_BOX) {
+                    handlers = true;
+                }
             }
             ATTR_PROPERTY_HANDLER => {
                 if !(str_eq(a, b)
@@ -1714,7 +1767,9 @@ unsafe fn attrs_delta(old_off: usize, new_off: usize) -> u32 {
                 {
                     return ATTRS_CHANGED;
                 }
-                handlers = true;
+                if read_u32(a + ATTR_PROPERTY_CB) != read_u32(b + ATTR_PROPERTY_CB) {
+                    handlers = true;
+                }
             }
             ATTR_POINTER_HANDLER => {
                 if !(str_eq(a, b)
@@ -1723,7 +1778,9 @@ unsafe fn attrs_delta(old_off: usize, new_off: usize) -> u32 {
                 {
                     return ATTRS_CHANGED;
                 }
-                handlers = true;
+                if read_u32(a + ATTR_POINTER_CB) != read_u32(b + ATTR_POINTER_CB) {
+                    handlers = true;
+                }
             }
             ATTR_KEY_HANDLER => {
                 if !(str_eq(a, b)
@@ -1733,7 +1790,22 @@ unsafe fn attrs_delta(old_off: usize, new_off: usize) -> u32 {
                 {
                     return ATTRS_CHANGED;
                 }
-                handlers = true;
+                if read_u32(a + ATTR_KEY_HANDLER_CB) != read_u32(b + ATTR_KEY_HANDLER_CB) {
+                    handlers = true;
+                }
+            }
+            ATTR_FILE_HANDLER => {
+                if read_u32(a) != read_u32(b) {
+                    handlers = true;
+                }
+            }
+            ATTR_VISIBILITY_HANDLER => {
+                if !(str_eq(a, b) && str_eq(a + ATTR_VIS_KEY, b + ATTR_VIS_KEY)) {
+                    return ATTRS_CHANGED;
+                }
+                if read_u32(a + ATTR_VIS_MSG) != read_u32(b + ATTR_VIS_MSG) {
+                    handlers = true;
+                }
             }
             _ => return ATTRS_CHANGED,
         }
@@ -1889,7 +1961,7 @@ unsafe fn key_lists_eq(a: usize, b: usize) -> bool {
 }
 
 /// Emit the compact handler-id refresh for an element whose attributes are
-/// unchanged apart from its freshly boxed handlers (see `attrs_delta`).
+/// unchanged apart from its re-boxed handlers (see `attrs_delta`).
 unsafe fn emit_refresh_handlers(my: usize, new_off: usize) {
     count_patch(PATCH_REFRESH);
     push(OP_REFRESH_HANDLERS);
@@ -1901,15 +1973,34 @@ unsafe fn emit_refresh_handlers(my: usize, new_off: usize) {
     let count = read_u32(new_off + ATTRS_OFFSET + LIST_LEN_OFFSET) as usize;
     for i in 0..count {
         let a = attrs + i * ATTR_STRIDE;
-        let id = match *((a + ATTR_DISC_OFFSET) as *const u8) {
-            ATTR_MSG_HANDLER => read_u32(a + ATTR_MSG_BOX),
-            ATTR_PROPERTY_HANDLER => read_u32(a + ATTR_PROPERTY_CB),
-            ATTR_POINTER_HANDLER => read_u32(a + ATTR_POINTER_CB),
-            ATTR_KEY_HANDLER => read_u32(a + ATTR_KEY_HANDLER_CB),
+        match *((a + ATTR_DISC_OFFSET) as *const u8) {
+            ATTR_MSG_HANDLER => {
+                push_sref_str(a);
+                push(read_u32(a + ATTR_MSG_BOX));
+            }
+            ATTR_PROPERTY_HANDLER => {
+                push_sref_str(a);
+                push(read_u32(a + ATTR_PROPERTY_CB));
+            }
+            ATTR_POINTER_HANDLER => {
+                push_sref_str(a);
+                push(read_u32(a + ATTR_POINTER_CB));
+            }
+            ATTR_KEY_HANDLER => {
+                push_sref_str(a);
+                push(read_u32(a + ATTR_KEY_HANDLER_CB));
+            }
+            ATTR_FILE_HANDLER => {
+                push_sref(FILE_EVENT_NAME.as_ptr() as u32, FILE_EVENT_NAME.len() as u32);
+                push(read_u32(a));
+            }
+            ATTR_VISIBILITY_HANDLER => {
+                // Sentinel head 2 is disjoint from sref tags 0, 1, 3.
+                push(2);
+                push(read_u32(a + ATTR_VIS_MSG));
+            }
             _ => continue,
-        };
-        push_sref_str(a);
-        push(id);
+        }
         n += 1;
     }
     set_word(count_pos, n);
