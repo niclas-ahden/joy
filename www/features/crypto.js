@@ -5,9 +5,14 @@
 // Sections as in media.js: an app's runtime.js holds the ones its wasm uses.
 
 //// effect joy/crypto/digest
-defineEffect('joy/crypto/digest', async (args) => {
+defineEffect('joy/crypto/digest', async (args, host) => {
+  const MAX_DIGEST_BYTES = 64 * 1024 * 1024;
   const algorithm = args.str();
   const data = args.bytes();
+  if (data.byteLength > MAX_DIGEST_BYTES) {
+    throw new RangeError(`digest input exceeds ${MAX_DIGEST_BYTES} bytes`);
+  }
+  if (host.unmountSignal?.aborted) return NO_REPLY;
   return new Uint8Array(await crypto.subtle.digest(algorithm, data));
 });
 
@@ -36,13 +41,19 @@ function startDigests() {
   const limit = Math.max(1, globalThis.navigator?.hardwareConcurrency || 4);
   while (digestsRunning < limit && digestQueues.length > 0) {
     const queue = digestQueues.shift();
-    const { slice, algorithm, resolve, reject } = queue.shift();
+    const item = queue.shift();
     if (queue.length > 0) digestQueues.push(queue);
+    if (!item) continue;
+    const { slice, algorithm, signal, resolve, reject } = item;
+    if (signal?.aborted) {
+      resolve(NO_REPLY);
+      continue;
+    }
     digestsRunning++;
     slice
       .arrayBuffer()
-      .then((buf) => crypto.subtle.digest(algorithm, buf))
-      .then((hash) => resolve(new Uint8Array(hash)), reject)
+      .then((buf) => (signal?.aborted ? NO_REPLY : crypto.subtle.digest(algorithm, buf)))
+      .then((hash) => resolve(hash === NO_REPLY ? NO_REPLY : new Uint8Array(hash)), reject)
       .finally(() => {
         digestsRunning--;
         startDigests();
@@ -52,12 +63,29 @@ function startDigests() {
 
 //// effect joy/crypto/digest_file needs digest_queue
 defineEffect('joy/crypto/digest_file', (args, host) => {
+  const MAX_DIGEST_BYTES = 64 * 1024 * 1024;
   const algorithm = args.str();
   const fileId = args.u32();
   const start = args.u64();
   const len = args.u64();
   const file = host.file(fileId);
   if (!file) throw new Error(`no file ${fileId}`);
+  const fileSize = file.size ?? 0;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(len) ||
+    start < 0 ||
+    len < 0 ||
+    start > fileSize ||
+    (len > 0 && len > fileSize - start)
+  ) {
+    throw new RangeError('digest file range out of bounds');
+  }
+  const sliceSize = len > 0 ? len : fileSize - start;
+  if (sliceSize > MAX_DIGEST_BYTES) {
+    throw new RangeError(`digest slice exceeds ${MAX_DIGEST_BYTES} bytes`);
+  }
+  if (host.unmountSignal?.aborted) return NO_REPLY;
   return new Promise((resolve, reject) => {
     const queue = host.own('digests', () => {
       const waiting = [];
@@ -69,7 +97,7 @@ defineEffect('joy/crypto/digest_file', (args, host) => {
       return waiting;
     });
     if (queue.length === 0) digestQueues.push(queue);
-    queue.push({ slice: sliceFile(file, start, len), algorithm, resolve, reject });
+    queue.push({ slice: sliceFile(file, start, len), algorithm, signal: host.unmountSignal, resolve, reject });
     startDigests();
   });
 });

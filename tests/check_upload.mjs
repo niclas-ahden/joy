@@ -51,7 +51,7 @@ find(root, 'Upload').listeners.click();
 expect('request sent', requests.length, 1);
 expect('method', requests[0].method, 'POST');
 expect('url', requests[0].url, '/upload');
-expect('file name header', requests[0].headers['x-file-name'], 'notes.txt');
+expect('file name header', requests[0].headers.get('x-file-name'), 'notes.txt');
 expect('the File object is the body', requests[0].body === file, true);
 await tick(); await tick();
 expect('upload status delivered', htmlBare(root).includes('upload status 201'), true);
