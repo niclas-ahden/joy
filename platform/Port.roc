@@ -66,6 +66,37 @@ Port := [].{
 	listen = |name, decoder|
 		Sub.listen("joy/port/listen", Wire.writer({}).str(name).done(), |event| decoder(Wire.reader(event).str().map_ok(|(value, _)| value) ?? ""))
 
+	## Listen to a port and decode each incoming text with `decode`.
+	##
+	## Unlike [Port.listen], invalid UTF-8, trailing bytes, or decode errors
+	## come back explicitly as `Err(PortWireError(problem))` or
+	## `Err(PortDecodeError(err))` instead of falling back to `""`.
+	##
+	## ```roc
+	## Port.listen_decoded("price", |text| U64.from_str(text), |res| PriceMsg(res))
+	## ```
+	listen_decoded : Str, (Str -> Try(a, err)), (Try(a, [PortWireError(Wire.Problem), PortDecodeError(err)]) -> msg) -> Sub(msg)
+	listen_decoded = |name, decode, to_msg|
+		Sub.listen(
+			"joy/port/listen",
+			Wire.writer({}).str(name).done(),
+			|event|
+				match Wire.reader(event).str_strict() {
+					Ok((text, rest)) =>
+						match rest.finish() {
+							Ok({}) =>
+								match decode(text) {
+									Ok(value) => to_msg(Ok(value))
+									Err(err) => to_msg(Err(PortDecodeError(err)))
+								}
+
+							Err(problem) => to_msg(Err(PortWireError(problem)))
+						}
+
+					Err(problem) => to_msg(Err(PortWireError(problem)))
+				},
+		)
+
 	## Send a text on a port.
 	##
 	## ```roc
@@ -73,6 +104,14 @@ Port := [].{
 	## ```
 	send : Str, Str -> Effect(msg)
 	send = |name, value| Effect.send("joy/port/send", Wire.writer({}).str(name).str(value).done())
+
+	## Send a value on a port after encoding it to text with `encode`.
+	##
+	## ```roc
+	## Port.send_encoded("level", 9, |n| n.to_str())
+	## ```
+	send_encoded : Str, a, (a -> Str) -> Effect(msg)
+	send_encoded = |name, value, encode| Port.send(name, encode(value))
 }
 
 expect {
@@ -81,3 +120,17 @@ expect {
 }
 
 expect Port.send("level", "9").identity() == { id: "joy/port/send", args: Wire.writer({}).str("level").str("9").done() }
+
+expect {
+	level : U64
+	level = 9
+	Port.send_encoded("level", level, |n| n.to_str()).identity() == { id: "joy/port/send", args: Wire.writer({}).str("level").str("9").done() }
+}
+
+expect {
+	sub = Port.listen_decoded("prices", |s| if s == "42" Ok(42) else Err("bad"), |res| res)
+	sub.deliver(Wire.writer({}).str("42").done()) == Ok(42)
+		and sub.deliver(Wire.writer({}).str("nope").done()) == Err(PortDecodeError("bad"))
+		and sub.deliver(Wire.writer({}).str("42").u8(1).done()) == Err(PortWireError(WireTrailingBytes({ unread: 2 })))
+		and sub.deliver([9, 1, 0, 0, 0, 0xff]) == Err(PortWireError(WireInvalidUtf8))
+}

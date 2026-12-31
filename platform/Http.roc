@@ -358,7 +358,7 @@ answer_with = |status, headers, body| [0].concat(headers.fold(Wire.writer({}).u1
 
 ## A request effect's id, method, url, headers and the rest of its
 ## arguments.
-sent_request : Effect(Str) -> Try({ id : Str, method : Str, url : Str, headers : List(Http.Header), rest : List(U8) }, [NotSent, WireEnded, WireMismatch({ value : U64, wanted : Str, found : Str })])
+sent_request : Effect(Str) -> Try({ id : Str, method : Str, url : Str, headers : List(Http.Header), rest : List(U8) }, [NotSent, WireEnded, WireMismatch({ value : U64, wanted : Str, found : Str }), WireInvalidUtf8, WireTrailingBytes({ unread : U64 })])
 sent_request = |effect|
 	match effect {
 		Call(_, args, _) => {

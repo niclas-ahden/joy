@@ -194,7 +194,7 @@ JoyRuntime := [].{
 		if blocks.is_empty() {
 			Ok("")
 		} else {
-			Ok("// The custom effects of this app and its packages (see Custom effects in Joy's guide).\nexport default ({ defineEffect, defineSubscription, WireWriter }) => {\n${Str.join_with(blocks, "")}};\n")
+			Ok("// The custom effects of this app and its packages (see Custom effects in Joy's guide).\nexport default ({ defineEffect, defineSubscription, WireWriter, NO_REPLY, effectError }) => {\n${Str.join_with(blocks, "")}};\n")
 		}
 	}
 
@@ -411,7 +411,7 @@ expect {
 			runtime.starts_with("run();\n")
 				and !runtime.contains("my/hello'")
 				and !runtime.contains("'joy/test/first'")
-				and custom.starts_with("// The custom effects of this app and its packages (see Custom effects in Joy's guide).\nexport default ({ defineEffect, defineSubscription, WireWriter }) => {\n{\n")
+				and custom.starts_with("// The custom effects of this app and its packages (see Custom effects in Joy's guide).\nexport default ({ defineEffect, defineSubscription, WireWriter, NO_REPLY, effectError }) => {\n{\n")
 				and custom.contains("const greeting = `\n  // kept\n  hello`;")
 				and custom.contains("'my/hello'")
 				and !custom.contains("'my/unused'")

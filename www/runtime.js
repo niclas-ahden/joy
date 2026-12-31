@@ -2011,7 +2011,7 @@ const MOUNT_OPTIONS = ['wasm', 'root', 'flags', 'dom', 'setup', 'hydrate'];
 // this file, so what is here can change without breaking a package.
 let customEffects = Promise.resolve();
 export function loadCustomEffects(load) {
-  customEffects = load().then((module) => module.default({ defineEffect, defineSubscription, WireWriter }));
+  customEffects = load().then((module) => module.default({ defineEffect, defineSubscription, WireWriter, NO_REPLY, effectError }));
   // A failure is said by the mount it stops.
   customEffects.catch(() => {});
 }
@@ -2064,6 +2064,11 @@ function failureReason(err) {
 // The answer an effect gives to end a call without answering it.
 export const NO_REPLY = Symbol('no reply');
 
+// A failed reply frame: status byte 1, then UTF-8 "<name>: <message>".
+export function effectError(name, message) {
+  return framed(1, textEncoder.encode(`${name}: ${message}`));
+}
+
 // A reply as the platform reads it: the status byte, then the answer.
 function framed(status, answer) {
   const body = bytesOf(answer);
@@ -2112,9 +2117,20 @@ export class WireReader {
   u8() { return this.view.getUint8(this.take(1, this.tagged(1))); }
   u16() { return this.view.getUint16(this.take(2, this.tagged(2)), true); }
   u32() { return this.view.getUint32(this.take(4, this.tagged(3)), true); }
-  // A JavaScript number, exact up to 2^53.
-  u64() { return Number(this.view.getBigUint64(this.take(8, this.tagged(4)), true)); }
-  i64() { return Number(this.view.getBigInt64(this.take(8, this.tagged(5)), true)); }
+  // Exact 64-bit integers as BigInt; u64()/i64() convert to Number when safe.
+  u64Big() { return this.view.getBigUint64(this.take(8, this.tagged(4)), true); }
+  i64Big() { return this.view.getBigInt64(this.take(8, this.tagged(5)), true); }
+  // A JavaScript number, exact up to 2^53 - 1; throws if outside safe range.
+  u64() {
+    const v = this.u64Big();
+    if (v > MAX_SAFE_BIGINT) throw new RangeError(`Wire: u64 value ${v} exceeds Number.MAX_SAFE_INTEGER; use u64Big()`);
+    return Number(v);
+  }
+  i64() {
+    const v = this.i64Big();
+    if (v < MIN_SAFE_BIGINT || v > MAX_SAFE_BIGINT) throw new RangeError(`Wire: i64 value ${v} is outside safe integer range; use i64Big()`);
+    return Number(v);
+  }
   f64() { return this.view.getFloat64(this.take(8, this.tagged(6)), true); }
   bool() { return this.view.getUint8(this.take(1, this.tagged(7))) !== 0; }
   // The bytes a length is in front of, for a value of kind `what`.
@@ -2139,6 +2155,12 @@ export class WireReader {
     return out;
   }
 }
+
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_U64_BIGINT = 0xffffffffffffffffn;
+const MIN_I64_BIGINT = -0x8000000000000000n;
+const MAX_I64_BIGINT = 0x7fffffffffffffffn;
 
 // The byte in front of each value, which says what it is. platform/Wire.roc
 // has the same ones.
@@ -2178,11 +2200,22 @@ export class WireWriter {
     if (!(whole >= 0 && whole <= most)) throw new RangeError(`Wire: ${what}(${n}) takes a number from 0 to ${most}`);
     return whole;
   }
+  // A safe integer Number or BigInt within [min, max].
+  bigint(n, min, max, what) {
+    let v;
+    if (typeof n === 'bigint') v = n;
+    else if (typeof n === 'number' && Number.isSafeInteger(n)) v = BigInt(n);
+    else throw new RangeError(`Wire: ${what}(${n}) takes a safe integer or BigInt`);
+    if (v < min || v > max) throw new RangeError(`Wire: ${what}(${n}) is out of range (${min} to ${max})`);
+    return v;
+  }
   u8(n) { return this.tagged(1, 1, (v) => v.setUint8(0, this.whole(n, 0xff, 'u8'))); }
   u16(n) { return this.tagged(2, 2, (v) => v.setUint16(0, this.whole(n, 0xffff, 'u16'), true)); }
   u32(n) { return this.tagged(3, 4, (v) => v.setUint32(0, this.whole(n, 0xffffffff, 'u32'), true)); }
-  u64(n) { return this.tagged(4, 8, (v) => v.setBigUint64(0, BigInt(Math.max(0, Math.trunc(n))), true)); }
-  i64(n) { return this.tagged(5, 8, (v) => v.setBigInt64(0, BigInt(Math.trunc(n)), true)); }
+  u64(n) { return this.tagged(4, 8, (v) => v.setBigUint64(0, this.bigint(n, 0n, MAX_U64_BIGINT, 'u64'), true)); }
+  i64(n) { return this.tagged(5, 8, (v) => v.setBigInt64(0, this.bigint(n, MIN_I64_BIGINT, MAX_I64_BIGINT, 'i64'), true)); }
+  ok() { return this.u8(0); }
+  err() { return this.u8(1); }
   f64(n) { return this.tagged(6, 8, (v) => v.setFloat64(0, n, true)); }
   bool(b) { return this.tagged(7, 1, (v) => v.setUint8(0, b ? 1 : 0)); }
   bytes(b) {
