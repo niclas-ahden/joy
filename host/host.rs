@@ -2999,16 +2999,16 @@ pub extern "C" fn effects_clear() {
 /// WITHOUT rendering. Callers render (and re-sync subscriptions) themselves
 /// so a batch of messages paints once.
 ///
-/// Ownership: the host keeps its own +1 on MODEL across the call (incref
-/// before, because `update` consumes one model ref). The old box is dropped
-/// and the returned one adopted. The msg ref passed in is consumed by
-/// `update`.
+/// Ownership: the host transfers its sole +1 on MODEL directly into
+/// `roc_update` so `Box.unbox` sees refcount 1 and unshared collections in
+/// `Model` can mutate in place instead of copying O(N). `roc_update` consumes
+/// the old box and returns the new owned box, which the host adopts.
 unsafe fn apply_msg(msg_box: usize) {
     #[cfg(joy_bench)]
     let t0 = joy_bench_now();
-    incref(MODEL);
-    let ret = abi::roc_update(MODEL as abi::RocBox, msg_box as abi::RocBox);
-    abi::roc_drop_model(MODEL as abi::RocBox);
+    let old_model = MODEL;
+    MODEL = 0;
+    let ret = abi::roc_update(old_model as abi::RocBox, msg_box as abi::RocBox);
     MODEL = ret._0 as usize;
     run_cmds(&ret._1);
     drop_cmds(&ret._1);
